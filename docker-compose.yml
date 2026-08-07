@@ -1,0 +1,9 @@
+services:
+  backend:
+    build: .
+    container_name: beldiai-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - ENV=production
+    restart: unless-stopped
