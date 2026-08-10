@@ -2,10 +2,14 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Install dependencies first to leverage Docker layer caching
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Install dependencies first to leverage Docker layer caching.
+# REQUIREMENTS is overridden to requirements.dev.txt in docker-compose.dev.yml.
+ARG REQUIREMENTS=requirements.txt
+COPY requirements*.txt ./
+RUN pip install --no-cache-dir -r ${REQUIREMENTS}
 
+COPY alembic.ini .
+COPY alembic ./alembic
 COPY src ./src
 
 EXPOSE 8000
