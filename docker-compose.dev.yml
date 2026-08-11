@@ -7,8 +7,8 @@ services:
     container_name: beldiai-backend-dev
     ports:
       - "8000:8000"
-      # debugpy port
-      - "5678:5678"
+      # debugpy port (5679 on the host to avoid clashing with other projects)
+      - "5679:5678"
     environment:
       - ENV=development
       - DATABASE_URL=postgresql+psycopg://beldi:beldi@db:5432/beldi
@@ -34,7 +34,8 @@ services:
       - POSTGRES_PASSWORD=beldi
       - POSTGRES_DB=beldi
     ports:
-      - "5432:5432"
+      # 5433 on the host to avoid clashing with other local Postgres instances
+      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

@@ -28,10 +28,22 @@ click==8.4.2
     #   uvicorn
 debugpy==1.8.21
     # via -r requirements.dev.in
+dnspython==2.8.0
+    # via
+    #   -c requirements.txt
+    #   email-validator
+email-validator==2.3.0
+    # via
+    #   -c requirements.txt
+    #   pydantic
 fastapi==0.115.6
     # via
     #   -c requirements.txt
     #   -r requirements.in
+greenlet==3.5.4
+    # via
+    #   -c requirements.txt
+    #   sqlalchemy
 h11==0.16.0
     # via
     #   -c requirements.txt
@@ -49,6 +61,7 @@ idna==3.18
     # via
     #   -c requirements.txt
     #   anyio
+    #   email-validator
     #   httpx
 iniconfig==2.3.0
     # via pytest
@@ -75,7 +88,9 @@ psycopg-binary==3.3.4
 pydantic==2.13.4
     # via
     #   -c requirements.txt
+    #   -r requirements.in
     #   fastapi
+    #   sqlmodel
 pydantic-core==2.46.4
     # via
     #   -c requirements.txt
@@ -99,6 +114,11 @@ sqlalchemy==2.0.51
     #   -c requirements.txt
     #   -r requirements.in
     #   alembic
+    #   sqlmodel
+sqlmodel==0.0.39
+    # via
+    #   -c requirements.txt
+    #   -r requirements.in
 starlette==0.41.3
     # via
     #   -c requirements.txt
@@ -111,6 +131,7 @@ typing-extensions==4.16.0
     #   pydantic
     #   pydantic-core
     #   sqlalchemy
+    #   sqlmodel
     #   typing-inspection
 typing-inspection==0.4.2
     # via

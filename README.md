@@ -1,6 +1,8 @@
 # BeldiAI Backend
 
-FastAPI + SQLAlchemy + PostgreSQL backend running in Docker. Development uses a local Postgres container; production connects to an external database via `DATABASE_URL`.
+Async FastAPI + SQLModel + PostgreSQL backend running in Docker. Development uses a local Postgres container; production connects to an external database via `DATABASE_URL`.
+
+Everything from the endpoints down to the database driver is async (`create_async_engine` + `AsyncSession` over psycopg 3).
 
 ## Project Structure
 
@@ -10,14 +12,14 @@ beldiai-backend/
 ├── alembic.ini           # Alembic configuration
 ├── src/
 │   ├── main.py           # FastAPI application
-│   ├── database.py       # Engine, SessionLocal, Base, get_db
-│   ├── controller/       # Controller layer
-│   ├── crud/             # DB read/write operations
+│   ├── database.py       # Async engine, SessionLocal, get_db
+│   ├── controller/       # Endpoints — thin, delegate straight to crud
+│   ├── crud/             # Async database functions
 │   ├── models/
-│   │   ├── sqlmodels/    # SQLAlchemy ORM models (tables)
-│   │   └── basemodels/   # Pydantic schemas (request/response)
-│   ├── routers/          # API endpoint definitions
-│   └── services/         # Service layer
+│   │   ├── sqlmodels/    # SQLModel table models (table=True)
+│   │   └── basemodels/   # SQLModel schemas (request/response)
+│   ├── routers/          # router.py aggregates controllers under /api
+│   └── services/         # External integrations (iyzico etc.) — empty for now
 ├── Dockerfile
 ├── docker-compose.yml     # Prod: connects to external DB via DATABASE_URL
 ├── docker-compose.dev.yml # Dev: Postgres container + hot reload
@@ -48,12 +50,30 @@ docker compose -f docker-compose.dev.yml down -v
 
 - API: http://localhost:8000
 - Swagger UI: http://localhost:8000/docs
-- Dev Postgres: `localhost:5432`, user/password/db: `beldi`/`beldi`/`beldi`
+- Dev Postgres: `localhost:5433` (5432 inside the container), user/password/db: `beldi`/`beldi`/`beldi`
 - `src/` and `alembic/` are volume-mounted, so code changes apply instantly (hot reload).
+
+Host ports are offset (5433 for Postgres, 5679 for debugpy) so this stack can run alongside other local projects.
+
+## Layers
+
+A request flows straight down; there is no service layer in between:
+
+```
+routers/router.py  →  controller/<entity>.py  →  crud/<entity>.py  →  models/
+   (mounts /api)        (endpoints, HTTP)         (async DB calls)
+```
+
+- **controller/** holds the FastAPI endpoints. Each one stays a one-liner where possible: `return await user_crud.get_multiple(db, ...)`. HTTP concerns (404, 409, status codes) live here.
+- **crud/** holds the async database functions: `get`, `get_multiple`, `get_by_username`, `get_by_email`, `create`, `update`, `delete`.
+- **services/** is reserved for external integrations (payment providers such as iyzico, mail, SMS). It is intentionally empty for now.
+- **models/basemodels/** defines the non-table SQLModel schemas (`UserBase`, `UserCreate`, `UserUpdate`, `UserRead`); **models/sqlmodels/** defines the `table=True` models.
+
+The example `User` model uses `CITEXT` for `username` and `email`, so uniqueness and lookups are case-insensitive (`TestUser` and `testuser` collide). The initial migration enables the `citext` extension.
 
 ## Debugging (debugpy)
 
-The dev container starts under debugpy with `--wait-for-client`: **the server does not start until a debugger attaches** on port 5678.
+The dev container starts under debugpy with `--wait-for-client`: **the server does not start until a debugger attaches** on host port 5679 (5678 inside the container).
 
 1. Start the dev stack: `docker compose -f docker-compose.dev.yml up -d`
 2. In VS Code, press F5 with the **Attach to BeldiAI Backend (Docker)** configuration (defined in `.vscode/launch.json` at the workspace root). Once attached, uvicorn boots and the API becomes reachable.
@@ -78,7 +98,7 @@ docker compose up -d --build
 
 ## Migrations (Alembic)
 
-Migration commands run inside the dev container. Models live under `src/models/sqlmodels/` and must be imported in `alembic/env.py` so autogenerate can detect them.
+Migration commands run inside the dev container. Models live under `src/models/sqlmodels/` and must be imported in `alembic/env.py` so autogenerate can detect them — `env.py` targets `SQLModel.metadata` and runs migrations over the async engine.
 
 ```bash
 # Generate a new migration from model changes
@@ -121,6 +141,6 @@ pip-compile --strip-extras requirements.dev.in -o requirements.dev.txt
 docker compose -f docker-compose.dev.yml up -d --build
 ```
 
-- `requirements.in` → prod dependencies (fastapi, sqlalchemy, psycopg, alembic...)
-- `requirements.dev.in` → dev tools on top of prod (pytest, httpx, ruff)
+- `requirements.in` → prod dependencies (fastapi, sqlmodel, sqlalchemy[asyncio], psycopg, alembic...)
+- `requirements.dev.in` → dev tools on top of prod (pytest, httpx, ruff, debugpy)
 - The dev image installs `requirements.dev.txt`, the prod image installs `requirements.txt` (Dockerfile `REQUIREMENTS` build arg).

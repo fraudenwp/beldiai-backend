@@ -1,27 +1,27 @@
 import os
+from collections.abc import AsyncGenerator
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 # In dev this points at the compose db container; in prod it is
 # injected from the environment (.env) and targets the external database.
+# The psycopg driver serves both sync and async, so the URL needs no scheme change.
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "postgresql+psycopg://beldi:beldi@localhost:5432/beldi",
 )
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = create_async_engine(DATABASE_URL, pool_pre_ping=True)
 
-SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+SessionLocal = async_sessionmaker(
+    bind=engine,
+    class_=AsyncSession,
+    autoflush=False,
+    # Keep attributes readable after commit so responses can be serialized
+    expire_on_commit=False,
+)
 
 
-class Base(DeclarativeBase):
-    pass
-
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    async with SessionLocal() as session:
+        yield session
