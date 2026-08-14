@@ -16,6 +16,9 @@ import src.models.sqlmodels.request_type  # noqa: F401
 import src.models.sqlmodels.request_category  # noqa: F401
 import src.models.sqlmodels.department  # noqa: F401
 import src.models.sqlmodels.administrator  # noqa: F401
+import src.models.sqlmodels.request  # noqa: F401
+import src.models.sqlmodels.request_file  # noqa: F401
+import src.models.sqlmodels.petition  # noqa: F401
 
 config = context.config
 
