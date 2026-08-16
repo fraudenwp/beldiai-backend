@@ -20,6 +20,9 @@ import src.models.sqlmodels.request  # noqa: F401
 import src.models.sqlmodels.request_file  # noqa: F401
 import src.models.sqlmodels.petition  # noqa: F401
 import src.models.sqlmodels.department_staff  # noqa: F401
+import src.models.sqlmodels.request_review_status_history  # noqa: F401
+import src.models.sqlmodels.request_resolution_status_history  # noqa: F401
+import src.models.sqlmodels.request_department_assignment_history  # noqa: F401
 
 config = context.config
 
