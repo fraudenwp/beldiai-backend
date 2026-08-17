@@ -12,6 +12,18 @@ from src.database import DATABASE_URL
 # Import model modules here so autogenerate can detect schema changes.
 import src.models.sqlmodels.user  # noqa: F401
 
+import src.models.sqlmodels.request_type  # noqa: F401
+import src.models.sqlmodels.request_category  # noqa: F401
+import src.models.sqlmodels.department  # noqa: F401
+import src.models.sqlmodels.administrator  # noqa: F401
+import src.models.sqlmodels.request  # noqa: F401
+import src.models.sqlmodels.request_file  # noqa: F401
+import src.models.sqlmodels.petition  # noqa: F401
+import src.models.sqlmodels.department_staff  # noqa: F401
+import src.models.sqlmodels.request_review_status_history  # noqa: F401
+import src.models.sqlmodels.request_resolution_status_history  # noqa: F401
+import src.models.sqlmodels.request_department_assignment_history  # noqa: F401
+
 config = context.config
 
 # Escape % so configparser interpolation does not break on URL-encoded chars
