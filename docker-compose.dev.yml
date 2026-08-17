@@ -19,9 +19,13 @@ services:
       - ./alembic:/app/alembic
     # Wait for a debugger to attach on 5678 before starting the server.
     # -Xfrozen_modules=off prevents debugpy from missing breakpoints in 3.12+.
+    # --reload is intentionally absent: uvicorn's reloader runs the app in a child
+    # process that inherits --wait-for-client and blocks on a debugger client that
+    # never arrives, so the API would never start serving. See README for how to
+    # run with hot reload when you don't need the debugger.
     command: >
       python -Xfrozen_modules=off -m debugpy --listen 0.0.0.0:5678 --wait-for-client
-      -m uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+      -m uvicorn src.main:app --host 0.0.0.0 --port 8000
     depends_on:
       db:
         condition: service_healthy

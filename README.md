@@ -76,14 +76,15 @@ The example `User` model uses `CITEXT` for `username` and `email`, so uniqueness
 The dev container starts under debugpy with `--wait-for-client`: **the server does not start until a debugger attaches** on host port 5679 (5678 inside the container).
 
 1. Start the dev stack: `docker compose -f docker-compose.dev.yml up -d`
-2. In VS Code, press F5 with the **Attach to BeldiAI Backend (Docker)** configuration (defined in `.vscode/launch.json` at the workspace root). Once attached, uvicorn boots and the API becomes reachable.
-3. Set breakpoints in `src/` — path mappings translate `/app` in the container to `beldiai-backend/` on the host.
+2. In VS Code, press F5 with the **Attach to BeldiAI Backend (Docker)** configuration. It ships with the repo in `.vscode/launch.json` and assumes this folder is the opened workspace. Once attached, uvicorn boots and the API becomes reachable.
+3. Set breakpoints in `src/` — path mappings translate `/app` in the container to the repo root on the host.
 
 Notes:
 
 - The API stays unreachable (connection refused on :8000) until you attach — this is intentional.
-- Hot reload still works while attached; if breakpoints stop binding after a reload, detach and re-attach (F5).
-- To run without the debugger temporarily, override the command:
+- **Hot reload is off while debugging.** `uvicorn --reload` runs the app in a child process that inherits `--wait-for-client`, so the child waits for a debugger client that never arrives and the API never starts serving. The symptom is an attach that hangs on "loading" forever. Restart the container to pick up code changes.
+- debugpy accepts a single client. If an attach fails or is cancelled, restart the container before trying again: `docker compose -f docker-compose.dev.yml restart backend`.
+- To run with hot reload and no debugger, override the command:
   `docker compose -f docker-compose.dev.yml run --rm --service-ports backend uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload`
 
 ## Production

@@ -17,7 +17,10 @@ env/
 .env.*.local
 
 # IDE
-.vscode/
+# Personal editor settings stay local, but the shared debug config is committed
+# because the dev container waits for a debugger to attach before it serves.
+.vscode/*
+!.vscode/launch.json
 .idea/
 *.swp
 
