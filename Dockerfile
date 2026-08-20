@@ -9,7 +9,7 @@ COPY requirements*.txt ./
 RUN pip install --no-cache-dir -r ${REQUIREMENTS}
 
 COPY alembic.ini .
-COPY alembic ./alembic
+COPY migrations ./migrations
 COPY src ./src
 
 EXPOSE 8000

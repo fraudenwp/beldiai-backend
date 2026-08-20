@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from src.controller import user
+from src.controllers import user
 
 api_router = APIRouter(prefix="/api")
 api_router.include_router(user.router)

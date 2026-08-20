@@ -8,18 +8,24 @@ Everything from the endpoints down to the database driver is async (`create_asyn
 
 ```
 beldiai-backend/
-├── alembic/              # Migration environment (env.py, versions/)
-├── alembic.ini           # Alembic configuration
+├── migrations/           # Alembic environment (env.py, helpers.py, versions/)
+├── alembic.ini           # Alembic configuration (script_location = migrations)
+├── ruff.toml             # Lint rules the project conventions override
 ├── src/
 │   ├── main.py           # FastAPI application
-│   ├── database.py       # Async engine, SessionLocal, get_db
-│   ├── controller/       # Endpoints — thin, delegate straight to crud
-│   ├── crud/             # Async database functions
+│   ├── database.py       # Async engine, SessionLocal, get_session
+│   ├── controllers/      # Endpoints — thin, delegate straight to crud
+│   ├── crud/             # Async database operations, one class per table
 │   ├── models/
-│   │   ├── sqlmodels/    # SQLModel table models (table=True)
-│   │   └── basemodels/   # SQLModel schemas (request/response)
+│   │   └── categories/
+│   │       ├── sqlmodels/            # table=True models + Base/Create/Update
+│   │       └── basemodels/
+│   │           ├── for_sqlmodels/    # One response model per table
+│   │           └── response/         # API response envelopes
 │   ├── routers/          # router.py aggregates controllers under /api
-│   └── services/         # External integrations (iyzico etc.) — empty for now
+│   ├── constants/        # Enums and shared configuration
+│   ├── services/         # External integrations (iyzico etc.) — empty for now
+│   └── utils/            # Helpers (uuid7 key generation)
 ├── Dockerfile
 ├── docker-compose.yml     # Prod: connects to external DB via DATABASE_URL
 ├── docker-compose.dev.yml # Dev: Postgres container + hot reload
@@ -51,7 +57,7 @@ docker compose -f docker-compose.dev.yml down -v
 - API: http://localhost:8000
 - Swagger UI: http://localhost:8000/docs
 - Dev Postgres: `localhost:5433` (5432 inside the container), user/password/db: `beldi`/`beldi`/`beldi`
-- `src/` and `alembic/` are volume-mounted, so code changes apply instantly (hot reload).
+- `src/` and `migrations/` are volume-mounted, so code changes apply instantly (hot reload).
 
 Host ports are offset (5433 for Postgres, 5679 for debugpy) so this stack can run alongside other local projects.
 
@@ -60,16 +66,52 @@ Host ports are offset (5433 for Postgres, 5679 for debugpy) so this stack can ru
 A request flows straight down; there is no service layer in between:
 
 ```
-routers/router.py  →  controller/<entity>.py  →  crud/<entity>.py  →  models/
-   (mounts /api)        (endpoints, HTTP)         (async DB calls)
+routers/router.py  →  controllers/<entity>.py  →  crud/<entity>.py  →  models/
+   (mounts /api)        (endpoints, HTTP)          (async DB calls)
 ```
 
-- **controller/** holds the FastAPI endpoints. Each one stays a one-liner where possible: `return await user_crud.get_multiple(db, ...)`. HTTP concerns (404, 409, status codes) live here.
-- **crud/** holds the async database functions: `get`, `get_multiple`, `get_by_username`, `get_by_email`, `create`, `update`, `delete`.
-- **services/** is reserved for external integrations (payment providers such as iyzico, mail, SMS). It is intentionally empty for now.
-- **models/basemodels/** defines the non-table SQLModel schemas (`UserBase`, `UserCreate`, `UserUpdate`, `UserRead`); **models/sqlmodels/** defines the `table=True` models.
+- **controllers/** holds the FastAPI endpoints, grouped in a class of
+  `@staticmethod`s. Each one stays a one-liner where possible. HTTP concerns
+  (404, status codes) live here; every endpoint returns `HTTP_200_OK`.
+- **crud/** holds one class per table (`UserCRUD`) of async `@staticmethod`s.
+  `db` is always the last argument. Reads return response models, never ORM
+  rows, and an empty result is `None`/`[]` rather than a 404.
+- **services/** is reserved for external integrations (payment providers such
+  as iyzico, mail, SMS). It is intentionally empty for now.
+- **models/categories/sqlmodels/** defines the `table=True` models together
+  with their `Base`/`Create`/`Update` schemas;
+  **models/categories/basemodels/for_sqlmodels/** holds one plain-Pydantic
+  response model per table; **basemodels/response/** holds the envelopes an
+  endpoint returns (`UsersResponse`, `MessageResponse`).
 
-The example `User` model uses `CITEXT` for `username` and `email`, so uniqueness and lookups are case-insensitive (`TestUser` and `testuser` collide). The initial migration enables the `citext` extension.
+## Model Conventions
+
+- **Table names come from the class name.** No `__tablename__` anywhere —
+  `RequestCategory` is the `requestcategory` table. Names are singular, and
+  related tables accordion off a common prefix (`Request`, `RequestFile`,
+  `RequestReviewStatusHistory`).
+- **Every table carries the same four columns**, inherited from `TableBase`:
+  `id`, `created_at`, `updated_at`, `deleted_at`.
+- **Primary keys are UUIDv7 strings**, generated in the application by
+  `src/utils/identifier.py`. The first 48 bits are a millisecond timestamp, so
+  keys are time-ordered: index inserts stay append-only instead of scattering
+  across the B-tree, and `ORDER BY id` is a valid creation-order sort. That is
+  what `UserCRUD.read_users` pages on. `uuid.uuid7()` is Python 3.14 only, so
+  the `uuid-utils` backport supplies it on 3.12.
+- **Deletes are soft.** Rows are never removed; `deleted_at` is stamped and
+  every read filters `deleted_at IS NULL`. Note that a soft-deleted row still
+  occupies its unique indexes — a deleted username cannot be re-registered.
+- **Foreign keys and searched columns are indexed**, declared as
+  `Field(sa_column=Column(ForeignKey(...), nullable=..., index=True))`.
+- **Annotations use the typing module**: `Optional[str]`, not `str | None`;
+  `List["Request"]`, not `list["Request"]`.
+- **Relationships default to `lazy="noload"`** and are loaded explicitly with
+  `selectinload()`. Only relations needed by more than half of the reads —
+  a request's type, category and department — use `lazy="selectin"`.
+
+The `User` model uses `CITEXT` for `username` and `email`, so uniqueness and
+lookups are case-insensitive (`TestUser` and `testuser` collide). The initial
+migration enables the `citext` extension.
 
 ## Debugging (debugpy)
 
@@ -99,11 +141,19 @@ docker compose up -d --build
 
 ## Migrations (Alembic)
 
-Migration commands run inside the dev container. Models live under `src/models/sqlmodels/` and must be imported in `alembic/env.py` so autogenerate can detect them — `env.py` targets `SQLModel.metadata` and runs migrations over the async engine.
+The script directory is `migrations/`, not the Alembic default `alembic/`, so
+that revisions can `from migrations.helpers import ...` — the package has to be
+importable, and `alembic` already names the installed library.
+
+Migration commands run inside the dev container. Models live under
+`src/models/categories/sqlmodels/`; `migrations/env.py` imports that package as
+a whole (which is also what registers relationships) and targets
+`SQLModel.metadata`, so autogenerate sees every table without a per-model
+import line.
 
 ```bash
 # Generate a new migration from model changes
-docker compose -f docker-compose.dev.yml exec backend alembic revision --autogenerate -m "create user table"
+docker compose -f docker-compose.dev.yml exec backend alembic revision --autogenerate -m "add petition table"
 
 # Apply migrations (upgrade to latest)
 docker compose -f docker-compose.dev.yml exec backend alembic upgrade head
@@ -117,11 +167,50 @@ docker compose -f docker-compose.dev.yml exec backend alembic downgrade base
 # Show current revision and history
 docker compose -f docker-compose.dev.yml exec backend alembic current
 docker compose -f docker-compose.dev.yml exec backend alembic history
+
+# Fail if the models have drifted from the migrations
+docker compose -f docker-compose.dev.yml exec backend alembic check
 ```
 
-If the stack is not running, use `run --rm backend` instead of `exec backend` for one-off commands.
+If the stack is not running, use `run --rm backend` instead of `exec backend`
+for one-off commands.
 
-Generated migration files land in `alembic/versions/` (visible on the host thanks to the volume mount). Always review autogenerate output before committing.
+Generated migration files land in `migrations/versions/` (visible on the host
+thanks to the volume mount). Always review autogenerate output before
+committing, and in particular:
+
+### Indexes must be built CONCURRENTLY
+
+A plain `CREATE INDEX` holds a lock that blocks writes to the table for the
+whole build, and scans the table while holding it. On a large, busy table that
+stalls request handlers for the length of the deploy. Autogenerate always emits
+the plain form, so every `op.create_index` / `op.drop_index` in a generated
+revision has to be swapped for the wrappers in `migrations/helpers.py`:
+
+```python
+from migrations.helpers import create_index_concurrently, drop_index_concurrently
+
+def upgrade() -> None:
+    create_index_concurrently("ix_foo_bar", "foo", ["bar"])
+
+def downgrade() -> None:
+    drop_index_concurrently("ix_foo_bar", table_name="foo")
+```
+
+Two consequences worth knowing:
+
+- Each call runs inside `autocommit_block()`, which commits whatever the
+  revision has done so far. Put index work at the **end** of a revision, after
+  the tables it indexes exist.
+- A concurrent build that fails leaves an **invalid** index behind that still
+  counts as existing, so the wrapper's `if_not_exists` will skip the rebuild.
+  Drop the invalid index by hand before re-running.
+
+Autogenerated revisions also need a formatting pass before they are committed:
+
+```bash
+ruff check --fix migrations/versions && ruff format migrations/versions
+```
 
 Applying migrations in production:
 
@@ -145,3 +234,27 @@ docker compose -f docker-compose.dev.yml up -d --build
 - `requirements.in` → prod dependencies (fastapi, sqlmodel, sqlalchemy[asyncio], psycopg, alembic...)
 - `requirements.dev.in` → dev tools on top of prod (pytest, httpx, ruff, debugpy)
 - The dev image installs `requirements.dev.txt`, the prod image installs `requirements.txt` (Dockerfile `REQUIREMENTS` build arg).
+
+## Linting and Formatting
+
+Ruff is both the linter and the formatter.
+
+```bash
+ruff check src migrations          # lint
+ruff check --fix src migrations    # lint with safe autofixes
+ruff format src migrations         # format
+```
+
+`ruff.toml` turns off the default rules that contradict conventions the
+project requires:
+
+- `C408` — `sa_relationship_kwargs=dict(...)` is the mandated relationship form.
+- `B008` — `Depends()` in a default argument is how FastAPI declares a dependency.
+- `DTZ005` — the required `created_at`/`updated_at` columns are naive `datetime.now()`.
+- `UP006`, `UP007`, `UP035`, `UP045` — annotations use the typing module
+  (`Optional[str]`, `List[X]`, `Union[...]`, `Sequence[...]`), not the PEP
+  585/604 builtins. Each of these rules rewrites one of those back to
+  `str | None` or `list[X]`.
+
+Generated migrations additionally ignore `F401`, since the revision template
+imports the full toolkit up front.

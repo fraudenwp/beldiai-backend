@@ -1,0 +1,26 @@
+# Three default rules contradict idioms the project conventions require, so
+# they are switched off here rather than silenced at each call site.
+[lint]
+ignore = [
+    # sa_relationship_kwargs=dict(lazy="noload") is the mandated relationship
+    # form; C408 wants a literal instead.
+    "C408",
+    # db: AsyncSession = Depends(get_session) is how FastAPI declares a
+    # dependency. B008 objects to any call in a default argument.
+    "B008",
+    # The required created_at/updated_at columns are naive datetime.now();
+    # DTZ005 wants a tz argument.
+    "DTZ005",
+    # Annotations use the typing module -- Optional[str], List[X], Union[...],
+    # Sequence[...] -- not the PEP 585/604 builtins. The pyupgrade rules below
+    # each rewrite one of those back to `str | None` / `list[X]`.
+    "UP006",
+    "UP007",
+    "UP035",
+    "UP045",
+]
+
+[lint.per-file-ignores]
+# Revisions are generated from migrations/script.py.mako, which imports the
+# full toolkit up front. Any given revision uses only part of it.
+"migrations/versions/*" = ["F401"]

@@ -1,50 +1,134 @@
-"""Data access layer: async database operations for the users table."""
+"""Data access layer: async database operations for the user table."""
 
-from sqlalchemy import select
+from datetime import datetime
+from typing import List, Optional
+
+from fastapi import HTTPException
+from pydantic import TypeAdapter
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import func, insert, select, update
+from starlette import status
 
-from src.models.basemodels.user import UserCreate, UserUpdate
-from src.models.sqlmodels.user import User
+from src.models.categories.basemodels.for_sqlmodels.user import UserResponse
+from src.models.categories.basemodels.response.user import UsersResponse
+from src.models.categories.sqlmodels.user import User, UserCreate, UserUpdate
 
+_USER_LIST_ADAPTER = TypeAdapter(List[UserResponse])
 
-async def get(db: AsyncSession, user_id: int) -> User | None:
-    return await db.get(User, user_id)
-
-
-async def get_by_username(db: AsyncSession, username: str) -> User | None:
-    result = await db.execute(select(User).where(User.username == username))
-    return result.scalar_one_or_none()
-
-
-async def get_by_email(db: AsyncSession, email: str) -> User | None:
-    result = await db.execute(select(User).where(User.email == email))
-    return result.scalar_one_or_none()
+# Maps the unique index that rejected an insert to the i18n key the client shows
+_CONFLICT_DETAILS = {
+    "ix_user_username": "username-already-exists",
+    "ix_user_email": "email-already-exists",
+}
 
 
-async def get_multiple(db: AsyncSession, skip: int = 0, limit: int = 100) -> list[User]:
-    stmt = select(User).order_by(User.id).offset(skip).limit(limit)
-    result = await db.execute(stmt)
-    return list(result.scalars())
+def _conflict_detail(error: IntegrityError) -> str:
+    """Turn a unique-violation into the i18n key for the offending column."""
+    constraint = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
+    return _CONFLICT_DETAILS.get(constraint, "user-already-exists")
 
 
-async def create(db: AsyncSession, data: UserCreate) -> User:
-    user = User(**data.model_dump())
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
-    return user
+class UserCRUD:
+    """Every read filters out soft-deleted rows; deletes only stamp deleted_at."""
 
+    @staticmethod
+    async def read_user(user_id: str, db: AsyncSession) -> Optional[UserResponse]:
+        stmt = select(User).where(User.id == user_id, User.deleted_at.is_(None))
+        result = await db.execute(stmt)
+        user = result.scalars().one_or_none()
+        return UserResponse.model_validate(user) if user is not None else None
 
-async def update(db: AsyncSession, user: User, data: UserUpdate) -> User:
-    # exclude_unset keeps PATCH semantics: only provided fields are written
-    for field, value in data.model_dump(exclude_unset=True).items():
-        setattr(user, field, value)
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
-    return user
+    @staticmethod
+    async def read_user_by_username(
+        username: str, db: AsyncSession
+    ) -> Optional[UserResponse]:
+        stmt = select(User).where(User.username == username, User.deleted_at.is_(None))
+        result = await db.execute(stmt)
+        user = result.scalars().one_or_none()
+        return UserResponse.model_validate(user) if user is not None else None
 
+    @staticmethod
+    async def read_user_by_email(
+        email: str, db: AsyncSession
+    ) -> Optional[UserResponse]:
+        stmt = select(User).where(User.email == email, User.deleted_at.is_(None))
+        result = await db.execute(stmt)
+        user = result.scalars().one_or_none()
+        return UserResponse.model_validate(user) if user is not None else None
 
-async def delete(db: AsyncSession, user: User) -> None:
-    await db.delete(user)
-    await db.commit()
+    @staticmethod
+    async def read_users(skip: int, limit: int, db: AsyncSession) -> UsersResponse:
+        """Page through users. An empty page is a 200 with an empty list."""
+        total_stmt = (
+            select(func.count()).select_from(User).where(User.deleted_at.is_(None))
+        )
+        total = (await db.execute(total_stmt)).scalar() or 0
+
+        # UUIDv7 keys sort by creation time, so the primary key index alone
+        # gives a stable, chronological page without touching created_at.
+        stmt = (
+            select(User)
+            .where(User.deleted_at.is_(None))
+            .order_by(User.id)
+            .offset(skip)
+            .limit(limit)
+        )
+        result = await db.execute(stmt)
+        users = _USER_LIST_ADAPTER.validate_python(result.scalars().all())
+        return UsersResponse(total=total, users=users)
+
+    @staticmethod
+    async def create_user(data: UserCreate, db: AsyncSession) -> UserResponse:
+        """Let the unique indexes arbitrate: a pre-check would still race."""
+        stmt = insert(User).values(**data.model_dump()).returning(User)
+        try:
+            result = await db.execute(stmt)
+            user = result.scalars().one()
+            await db.commit()
+        except IntegrityError as error:
+            await db.rollback()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, _conflict_detail(error)
+            ) from error
+        return UserResponse.model_validate(user)
+
+    @staticmethod
+    async def update_user(
+        user_id: str, data: UserUpdate, db: AsyncSession
+    ) -> Optional[UserResponse]:
+        # exclude_unset keeps PATCH semantics: only provided fields are written
+        payload = data.model_dump(exclude_unset=True)
+        if not payload:
+            return await UserCRUD.read_user(user_id, db)
+
+        stmt = (
+            update(User)
+            .where(User.id == user_id, User.deleted_at.is_(None))
+            .values(**payload)
+            .returning(User)
+        )
+        try:
+            result = await db.execute(stmt)
+            user = result.scalars().one_or_none()
+            await db.commit()
+        except IntegrityError as error:
+            await db.rollback()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, _conflict_detail(error)
+            ) from error
+        return UserResponse.model_validate(user) if user is not None else None
+
+    @staticmethod
+    async def delete_user(user_id: str, db: AsyncSession) -> bool:
+        """Soft delete. Returns False when the row is missing or already gone."""
+        stmt = (
+            update(User)
+            .where(User.id == user_id, User.deleted_at.is_(None))
+            .values(deleted_at=datetime.now())
+            .returning(User.id)
+        )
+        result = await db.execute(stmt)
+        deleted_id = result.scalar()
+        await db.commit()
+        return deleted_id is not None

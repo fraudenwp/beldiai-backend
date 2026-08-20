@@ -5,3 +5,7 @@ sqlalchemy[asyncio]
 sqlmodel
 psycopg[binary]
 alembic
+# ORJSONResponse, the app-wide default response class
+orjson
+# uuid.uuid7 only lands in Python 3.14; the runtime image is 3.12
+uuid-utils
