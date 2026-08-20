@@ -22,7 +22,7 @@ beldiai-backend/
 │   │       └── basemodels/
 │   │           ├── for_sqlmodels/    # One response model per table
 │   │           └── response/         # API response envelopes
-│   ├── routers/          # router.py aggregates controllers under /api
+│   ├── routers/          # router.py aggregates every controller
 │   ├── constants/        # Enums and shared configuration
 │   ├── services/         # External integrations (iyzico etc.) — empty for now
 │   └── utils/            # Helpers (uuid7 key generation)
@@ -67,7 +67,7 @@ A request flows straight down; there is no service layer in between:
 
 ```
 routers/router.py  →  controllers/<entity>.py  →  crud/<entity>.py  →  models/
-   (mounts /api)        (endpoints, HTTP)          (async DB calls)
+  (mounts routers)      (endpoints, HTTP)          (async DB calls)
 ```
 
 - **controllers/** holds the FastAPI endpoints, grouped in a class of
