@@ -4,6 +4,7 @@ from pydantic import BaseModel
 
 from src.models.categories.basemodels.for_sqlmodels.request import RequestResponse
 
+
 class RequestsResponse(BaseModel):
     """Paginated list of requests.
 

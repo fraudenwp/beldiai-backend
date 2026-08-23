@@ -14,9 +14,17 @@ from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
 from src.models.categories.basemodels.for_sqlmodels.request import RequestResponse
 from src.models.categories.basemodels.response.request import RequestsResponse
-from src.models.categories.sqlmodels.request import Request, RequestCreate, RequestUpdate
-from src.models.categories.sqlmodels.request_resolution_status_history import RequestResolutionStatusHistory
-from src.models.categories.sqlmodels.request_review_status_history import RequestReviewStatusHistory
+from src.models.categories.sqlmodels.request import (
+    Request,
+    RequestCreate,
+    RequestUpdate,
+)
+from src.models.categories.sqlmodels.request_resolution_status_history import (
+    RequestResolutionStatusHistory,
+)
+from src.models.categories.sqlmodels.request_review_status_history import (
+    RequestReviewStatusHistory,
+)
 from src.utils.tracking_code import generate_tracking_code
 
 _REQUEST_LIST_ADAPTER = TypeAdapter(List[RequestResponse])
@@ -31,6 +39,7 @@ _FOREIGN_KEY_DETAILS = {
     "request_department_id_fkey": "department-not-found",
 }
 
+
 def _constraint_name(error: IntegrityError) -> Optional[str]:
     return getattr(getattr(error.orig, "diag", None), "constraint_name", None)
 
@@ -44,7 +53,7 @@ class RequestCRUD:
 
         A guest (no user_id) must leave a way to be reached: at least one of
         guest_name/guest_email. tracking_code is generated here, never taken
-        from the client; a collision is regenerated rather than surfaced - 
+        from the client; a collision is regenerated rather than surfaced -
         see the retry loop below.
         """
 
@@ -54,7 +63,7 @@ class RequestCRUD:
             )
 
         payload = data.model_dump()
-        for _ in range( _MAX_TRACKING_CODE_ATTEMPTS):
+        for _ in range(_MAX_TRACKING_CODE_ATTEMPTS):
             payload["tracking_code"] = generate_tracking_code()
             stmt = insert(Request).values(**payload).returning(Request)
             try:
@@ -144,7 +153,6 @@ class RequestCRUD:
         requests = _REQUEST_LIST_ADAPTER.validate_python(result.scalars().all())
         return RequestsResponse(total=total, requests=requests)
 
-
     @staticmethod
     async def update_request(
         request_id: str, data: RequestUpdate, db: AsyncSession
@@ -173,13 +181,25 @@ class RequestCRUD:
             .returning(Request)
         )
 
-        result = await db.execute(stmt)
+        try:
+            result = await db.execute(stmt)
+        except IntegrityError as error:
+            await db.rollback()
+            constraint = _constraint_name(error)
+            detail = _FOREIGN_KEY_DETAILS.get(constraint, "request-invalid")
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, detail
+            ) from error
+
         request = result.scalars().one_or_none()
         if request is None:
             await db.rollback()
             return None
 
-        if "review_status" in payload and payload["review_status"] != current.review_status:
+        if (
+            "review_status" in payload
+            and payload["review_status"] != current.review_status
+        ):
             await db.execute(
                 insert(RequestReviewStatusHistory).values(
                     request_id=request_id,
@@ -198,13 +218,12 @@ class RequestCRUD:
                     request_id=request_id,
                     status=payload["resolution_status"],
                     changed_by_staff_id=changed_by_staff_id,
-                    changed_by_administrator_id=changed_by_administrator_id
+                    changed_by_administrator_id=changed_by_administrator_id,
                 )
             )
 
         await db.commit()
         return RequestResponse.model_validate(request)
-
 
     @staticmethod
     async def delete_request(request_id: str, db: AsyncSession) -> bool:

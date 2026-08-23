@@ -13,6 +13,7 @@ import secrets
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _CODE_LENGTH = 16
 
+
 def generate_tracking_code() -> str:
     """Return a fresh tracking code, e.g. 'TR-8F2K9QZL7C3RX92M'.
 
