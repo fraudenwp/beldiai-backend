@@ -1,10 +1,9 @@
 """Data access layer: async database operations for the request table."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Optional
 
 from fastapi import HTTPException
-from pydantic import TypeAdapter
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func, insert, select, update
@@ -27,8 +26,6 @@ from src.models.categories.sqlmodels.request_review_status_history import (
 )
 from src.utils.tracking_code import generate_tracking_code
 
-_REQUEST_LIST_ADAPTER = TypeAdapter(List[RequestResponse])
-
 _TRACKING_CODE_CONSTRAINT = "ix_request_tracking_code"
 _MAX_TRACKING_CODE_ATTEMPTS = 5
 
@@ -39,13 +36,33 @@ _FOREIGN_KEY_DETAILS = {
     "request_department_id_fkey": "department-not-found",
 }
 
+# A status change is journalled to the table that tracks that particular status
+_STATUS_HISTORY = {
+    "review_status": RequestReviewStatusHistory,
+    "resolution_status": RequestResolutionStatusHistory,
+}
+
 
 def _constraint_name(error: IntegrityError) -> Optional[str]:
     return getattr(getattr(error.orig, "diag", None), "constraint_name", None)
 
 
+def _invalid_reference(error: IntegrityError) -> HTTPException:
+    """Name the row a violated foreign key was pointing at."""
+    detail = _FOREIGN_KEY_DETAILS.get(_constraint_name(error), "request-invalid")
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
+
+
 class RequestCRUD:
-    """Every read filters out soft-deleted rows; delete only stamp deleted_at."""
+    """Every read filters out soft-deleted rows; deletes only stamp deleted_at."""
+
+    @staticmethod
+    async def _read_one(condition, db: AsyncSession) -> Optional[RequestResponse]:
+        result = await db.execute(
+            select(Request).where(condition, Request.deleted_at.is_(None))
+        )
+        request = result.scalars().one_or_none()
+        return RequestResponse.model_validate(request) if request else None
 
     @staticmethod
     async def create_request(data: RequestCreate, db: AsyncSession) -> RequestResponse:
@@ -53,11 +70,9 @@ class RequestCRUD:
 
         A guest (no user_id) must leave a way to be reached: at least one of
         guest_name/guest_email. tracking_code is generated here, never taken
-        from the client; a collision is regenerated rather than surfaced -
-        see the retry loop below.
+        from the client; a collision is redrawn rather than surfaced.
         """
-
-        if data.user_id is None and not data.guest_name and not data.guest_email:
+        if not data.user_id and not (data.guest_name or data.guest_email):
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "guest-contact-required"
             )
@@ -65,21 +80,19 @@ class RequestCRUD:
         payload = data.model_dump()
         for _ in range(_MAX_TRACKING_CODE_ATTEMPTS):
             payload["tracking_code"] = generate_tracking_code()
-            stmt = insert(Request).values(**payload).returning(Request)
             try:
-                result = await db.execute(stmt)
-                request = result.scalars().one()
-                await db.commit()
-                return RequestResponse.model_validate(request)
+                result = await db.execute(
+                    insert(Request).values(**payload).returning(Request)
+                )
             except IntegrityError as error:
                 await db.rollback()
-                constraint = _constraint_name(error)
-                if constraint != _TRACKING_CODE_CONSTRAINT:
-                    detail = _FOREIGN_KEY_DETAILS.get(constraint, "request-invalid")
-                    raise HTTPException(
-                        status.HTTP_422_UNPROCESSABLE_ENTITY, detail
-                    ) from error
-                # else: tracking_code collided, loop around and try a new one
+                if _constraint_name(error) == _TRACKING_CODE_CONSTRAINT:
+                    continue  # the code collided; a freshly drawn one will not
+                raise _invalid_reference(error) from error
+
+            request = result.scalars().one()
+            await db.commit()
+            return RequestResponse.model_validate(request)
 
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR, "tracking-code-generation-failed"
@@ -89,24 +102,14 @@ class RequestCRUD:
     async def read_request(
         request_id: str, db: AsyncSession
     ) -> Optional[RequestResponse]:
-        stmt = select(Request).where(
-            Request.id == request_id, Request.deleted_at.is_(None)
-        )
-        result = await db.execute(stmt)
-        request = result.scalars().one_or_none()
-        return RequestResponse.model_validate(request) if request is not None else None
+        return await RequestCRUD._read_one(Request.id == request_id, db)
 
     @staticmethod
     async def read_request_by_tracking_code(
         tracking_code: str, db: AsyncSession
     ) -> Optional[RequestResponse]:
         """Guest-facing lookup: no account needed, just the code they were given."""
-        stmt = select(Request).where(
-            Request.tracking_code == tracking_code, Request.deleted_at.is_(None)
-        )
-        result = await db.execute(stmt)
-        request = result.scalars().one_or_none()
-        return RequestResponse.model_validate(request) if request is not None else None
+        return await RequestCRUD._read_one(Request.tracking_code == tracking_code, db)
 
     @staticmethod
     async def read_requests(
@@ -121,106 +124,88 @@ class RequestCRUD:
     ) -> RequestsResponse:
         """Page through requests, optionally narrowed by any of the filters.
 
-        Every filter collapses into one .where(*conditions) call rather than
-        chained .where()s, so this stays a single WHERE clause however many
-        filters are active.
+        Filters collapse into one .where(*conditions) call rather than chained
+        .where()s, so this stays a single WHERE clause however many are active.
         """
+        supplied = {
+            Request.department_id: department_id,
+            Request.request_category_id: request_category_id,
+            Request.request_type_id: request_type_id,
+            Request.review_status: review_status,
+            Request.resolution_status: resolution_status,
+        }
         conditions = [Request.deleted_at.is_(None)]
-        if department_id is not None:
-            conditions.append(Request.department_id == department_id)
-        if request_category_id is not None:
-            conditions.append(Request.request_category_id == request_category_id)
-        if request_type_id is not None:
-            conditions.append(Request.request_type_id == request_type_id)
-        if review_status is not None:
-            conditions.append(Request.review_status == review_status)
-        if resolution_status is not None:
-            conditions.append(Request.resolution_status == resolution_status)
+        conditions += [
+            column == value for column, value in supplied.items() if value is not None
+        ]
 
-        total_stmt = select(func.count()).select_from(Request).where(*conditions)
-        total = (await db.execute(total_stmt)).scalar() or 0
+        total = (
+            await db.execute(
+                select(func.count()).select_from(Request).where(*conditions)
+            )
+        ).scalar()
 
         # UUIDv7 keys sort by creation time, so the primary key index alone
         # gives a stable, chronological page without touching created_at.
-        stmt = (
+        result = await db.execute(
             select(Request)
             .where(*conditions)
             .order_by(Request.id)
             .offset(skip)
             .limit(limit)
         )
-        result = await db.execute(stmt)
-        requests = _REQUEST_LIST_ADAPTER.validate_python(result.scalars().all())
+        requests = [RequestResponse.model_validate(row) for row in result.scalars()]
         return RequestsResponse(total=total, requests=requests)
 
     @staticmethod
     async def update_request(
         request_id: str, data: RequestUpdate, db: AsyncSession
     ) -> Optional[RequestResponse]:
-        """Partial update. If review_status or resolution_status changes,
-        that transition is also recorded in its history table, in the same
-        commit as the request update itself.
+        """Partial update. A review_status or resolution_status change is also
+        journalled to its history table, in the same commit as the update.
         """
         payload = data.model_dump(exclude_unset=True)
 
-        # These two are for the history rows only; Request has no such columns.
-        changed_by_staff_id = payload.pop("changed_by_staff_id", None)
-        changed_by_administrator_id = payload.pop("changed_by_administrator_id", None)
+        # These two belong on the history rows only; Request has no such columns.
+        changed_by = {
+            "changed_by_staff_id": payload.pop("changed_by_staff_id", None),
+            "changed_by_administrator_id": payload.pop(
+                "changed_by_administrator_id", None
+            ),
+        }
 
         if not payload:
             return await RequestCRUD.read_request(request_id, db)
 
-        current = await RequestCRUD.read_request(request_id, db)
-        if current is None:
+        # Read first: the history rows need the values being replaced.
+        previous = await RequestCRUD.read_request(request_id, db)
+        if previous is None:
             return None
 
-        stmt = (
-            update(Request)
-            .where(Request.id == request_id, Request.deleted_at.is_(None))
-            .values(**payload)
-            .returning(Request)
-        )
-
         try:
-            result = await db.execute(stmt)
+            result = await db.execute(
+                update(Request)
+                .where(Request.id == request_id, Request.deleted_at.is_(None))
+                .values(**payload)
+                .returning(Request)
+            )
         except IntegrityError as error:
             await db.rollback()
-            constraint = _constraint_name(error)
-            detail = _FOREIGN_KEY_DETAILS.get(constraint, "request-invalid")
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, detail
-            ) from error
+            raise _invalid_reference(error) from error
 
         request = result.scalars().one_or_none()
         if request is None:
+            # Soft-deleted between the read above and this update
             await db.rollback()
             return None
 
-        if (
-            "review_status" in payload
-            and payload["review_status"] != current.review_status
-        ):
-            await db.execute(
-                insert(RequestReviewStatusHistory).values(
-                    request_id=request_id,
-                    status=payload["review_status"],
-                    changed_by_staff_id=changed_by_staff_id,
-                    changed_by_administrator_id=changed_by_administrator_id,
+        for field, history in _STATUS_HISTORY.items():
+            if field in payload and payload[field] != getattr(previous, field):
+                await db.execute(
+                    insert(history).values(
+                        request_id=request_id, status=payload[field], **changed_by
+                    )
                 )
-            )
-
-        if (
-            "resolution_status" in payload
-            and payload["resolution_status"] != current.resolution_status
-        ):
-            await db.execute(
-                insert(RequestResolutionStatusHistory).values(
-                    request_id=request_id,
-                    status=payload["resolution_status"],
-                    changed_by_staff_id=changed_by_staff_id,
-                    changed_by_administrator_id=changed_by_administrator_id,
-                )
-            )
 
         await db.commit()
         return RequestResponse.model_validate(request)
@@ -228,13 +213,12 @@ class RequestCRUD:
     @staticmethod
     async def delete_request(request_id: str, db: AsyncSession) -> bool:
         """Soft delete. Returns False when the row is missing or already gone."""
-        stmt = (
+        result = await db.execute(
             update(Request)
             .where(Request.id == request_id, Request.deleted_at.is_(None))
             .values(deleted_at=datetime.now())
             .returning(Request.id)
         )
-        result = await db.execute(stmt)
-        deleted_id = result.scalar()
+        deleted = result.scalar() is not None
         await db.commit()
-        return deleted_id is not None
+        return deleted

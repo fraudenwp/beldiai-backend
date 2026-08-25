@@ -1,7 +1,6 @@
 import asyncio
 from logging.config import fileConfig
 
-from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
@@ -10,6 +9,7 @@ from sqlmodel import SQLModel
 # Importing the package registers every table model with SQLModel.metadata,
 # which is what autogenerate diffs the database against.
 import src.models.categories.sqlmodels  # noqa: F401
+from alembic import context
 from src.database import DATABASE_URL
 
 config = context.config
