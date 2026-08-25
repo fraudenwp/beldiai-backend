@@ -183,3 +183,5 @@ class RequestUpdate(SQLModel):
     review_status: Optional[ReviewStatus] = Field(default=None)
     resolution_status: Optional[ResolutionStatus] = Field(default=None)
     resolution_description: Optional[str] = Field(default=None, max_length=5000)
+    changed_by_staff_id: Optional[str] = Field(default=None)
+    changed_by_administrator_id: Optional[str] = Field(default=None)
