@@ -1,21 +1,65 @@
 {
+  // Names, ports and layout mirror the Caresept stack, so the same muscle
+  // memory works in both: 6900 tasks, 6901 scheduler, 6902 scheduled tasks.
+  // Host ports are offset by 10 here so both stacks can run at the same time.
   "version": "0.2.0",
+  "compounds": [
+    {
+      "name": "Debug All",
+      "configurations": [
+        "Web: Remote Attach",
+        "Taskiq: Remote Attach",
+        "Scheduler: Remote Attach",
+        "Scheduler Tasks: Remote Attach"
+      ]
+    }
+  ],
   "configurations": [
     {
-      "name": "Attach to BeldiAI Backend (Docker)",
+      "name": "Web: Remote Attach",
       "type": "debugpy",
       "request": "attach",
-      "connect": {
-        "host": "localhost",
-        "port": 5679
-      },
+      "connect": { "host": "localhost", "port": 5679 },
       "pathMappings": [
-        {
-          "localRoot": "${workspaceFolder}",
-          "remoteRoot": "/app"
-        }
-      ],
-      "justMyCode": true
+        { "localRoot": "${workspaceFolder}", "remoteRoot": "/app" }
+      ]
+    },
+    {
+      // The `broker` consumer: work the API dispatches.
+      //
+      // taskiq runs tasks in a forked child, not the process this attaches to.
+      // VS Code follows the fork on its own (subProcess defaults to true) and
+      // opens a second session for the child -- that child session is where a
+      // breakpoint inside a task body actually hits. Two entries per worker in
+      // the CALL STACK panel is expected.
+      "name": "Taskiq: Remote Attach",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "localhost", "port": 6910 },
+      "pathMappings": [
+        { "localRoot": "${workspaceFolder}", "remoteRoot": "/app" }
+      ]
+    },
+    {
+      // Dispatch side only -- breakpoints here fire when a schedule comes due,
+      // not when the task body runs. For the body, use the two worker configs.
+      "name": "Scheduler: Remote Attach",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "localhost", "port": 6911 },
+      "pathMappings": [
+        { "localRoot": "${workspaceFolder}", "remoteRoot": "/app" }
+      ]
+    },
+    {
+      // The `broker_schedule` consumer: cron runs and retry backoff.
+      "name": "Scheduler Tasks: Remote Attach",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "localhost", "port": 6912 },
+      "pathMappings": [
+        { "localRoot": "${workspaceFolder}", "remoteRoot": "/app" }
+      ]
     }
   ]
 }

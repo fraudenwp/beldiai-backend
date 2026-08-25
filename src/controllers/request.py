@@ -13,7 +13,12 @@ from src.database import get_session
 from src.models.categories.basemodels.for_sqlmodels.request import RequestResponse
 from src.models.categories.basemodels.response.base import MessageResponse
 from src.models.categories.basemodels.response.request import RequestsResponse
+from src.models.categories.basemodels.response.task import TaskEnqueuedResponse
 from src.models.categories.sqlmodels.request import RequestCreate, RequestUpdate
+from src.tasks.categories.request import (
+    cron_open_request_summary,
+    notify_request_created_task,
+)
 
 router = APIRouter(prefix="/request", tags=["request"])
 
@@ -116,3 +121,39 @@ class RequestController:
         if not await RequestCRUD.delete_request(request_id, db):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
         return MessageResponse(message="request-deleted")
+
+    @staticmethod
+    @router.post(
+        "/notify/{request_id}",
+        response_model=TaskEnqueuedResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def enqueue_request_notification(
+        request_id: str,
+        db: AsyncSession = Depends(get_session),
+    ):
+        """Hand the citizen notification to the worker.
+
+        Returns as soon as the message is queued -- watch the worker logs for
+        the task_id to see it run.
+        """
+        if await RequestCRUD.read_request(request_id, db) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+
+        task = await notify_request_created_task.kiq(request_id)
+        return TaskEnqueuedResponse(task_id=task.task_id, message="task-enqueued")
+
+    @staticmethod
+    @router.post(
+        "/open_summary/",
+        response_model=TaskEnqueuedResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def enqueue_open_request_summary():
+        """Run the daily summary now instead of waiting for its 08:00 cron.
+
+        Goes onto broker_schedule, the same stream the scheduler dispatches to,
+        so this exercises the scheduled-task path end to end.
+        """
+        task = await cron_open_request_summary.kiq()
+        return TaskEnqueuedResponse(task_id=task.task_id, message="task-enqueued")

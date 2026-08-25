@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.responses import ORJSONResponse
 
@@ -5,11 +7,29 @@ from fastapi.responses import ORJSONResponse
 # the SQLAlchemy class registry, which relationship resolution depends on.
 import src.models.categories.sqlmodels  # noqa: F401
 from src.routers.router import api_router
+from src.tasks.taskiq_setup import broker
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Connect the broker so endpoints can enqueue work.
+
+    The web process only ever produces tasks, never consumes them: without
+    is_worker_process the broker would also try to start a consumer here and
+    compete with the worker container for messages.
+    """
+    if not broker.is_worker_process:
+        await broker.startup()
+    yield
+    if not broker.is_worker_process:
+        await broker.shutdown()
+
 
 app = FastAPI(
     title="BeldiAI Backend",
     version="0.1.0",
     default_response_class=ORJSONResponse,
+    lifespan=lifespan,
 )
 
 app.include_router(api_router)

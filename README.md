@@ -23,7 +23,8 @@ beldiai-backend/
 │   │           ├── for_sqlmodels/    # One response model per table
 │   │           └── response/         # API response envelopes
 │   ├── routers/          # router.py aggregates every controller
-│   ├── constants/        # Enums and shared configuration
+│   ├── tasks/            # Taskiq brokers, scheduler and background tasks
+│   ├── constants/        # Enums and shared configuration (env.py)
 │   ├── services/         # External integrations (iyzico etc.) — empty for now
 │   └── utils/            # Helpers (uuid7 key generation)
 ├── Dockerfile
@@ -54,12 +55,17 @@ docker compose -f docker-compose.dev.yml down
 docker compose -f docker-compose.dev.yml down -v
 ```
 
+Services: **web** (API), **worker** (background tasks), **scheduler** (cron),
+**db** (Postgres), **redis** (task broker).
+
 - API: http://localhost:8000
 - Swagger UI: http://localhost:8000/docs
 - Dev Postgres: `localhost:5433` (5432 inside the container), user/password/db: `beldi`/`beldi`/`beldi`
+- Dev Redis: `localhost:6380` (6379 inside the container)
+- debugpy: 5679 (web), 6910 (worker/broker), 6911 (scheduler), 6912 (worker/broker_schedule)
 - `src/` and `migrations/` are volume-mounted, so code changes apply instantly (hot reload).
 
-Host ports are offset (5433 for Postgres, 5679 for debugpy) so this stack can run alongside other local projects.
+Host ports are offset (5433 for Postgres, 6380 for Redis, 5679/6910-6912 for debugpy) so this stack can run alongside other local projects.
 
 ## Layers
 
@@ -120,6 +126,60 @@ The dev container starts under debugpy with `--wait-for-client`: **the server do
 1. Start the dev stack: `docker compose -f docker-compose.dev.yml up -d`
 2. In VS Code, press F5 with the **Attach to BeldiAI Backend (Docker)** configuration. It ships with the repo in `.vscode/launch.json` and assumes this folder is the opened workspace. Once attached, uvicorn boots and the API becomes reachable.
 3. Set breakpoints in `src/` — path mappings translate `/app` in the container to the repo root on the host.
+
+### Worker and scheduler
+
+Both also run under debugpy, on their own ports:
+
+| Configuration | Port | Debugs |
+|---|---|---|
+| **Taskiq: Remote Attach** | 6910 | Tasks the API dispatches (`broker`) |
+| **Scheduler: Remote Attach** | 6911 | Dispatch decisions, not task bodies |
+| **Scheduler Tasks: Remote Attach** | 6912 | Cron runs and retry backoff (`broker_schedule`) |
+
+**Debug All** is a compound that starts every configuration at once.
+
+Names and container ports match the Caresept stack (6900 tasks, 6901 scheduler,
+6902 scheduled tasks) so the same habits carry over; only the host side is
+offset by 10 so both stacks can run at once.
+
+Like web, all of them `--wait-for-client`: **nothing is consumed until a
+debugger attaches.** Use the **Debug All** compound — attaching to only some of
+them leaves the rest blocked, and a blocked worker looks exactly like an idle
+one, so a task you dispatch just sits in Redis.
+
+Two things about worker breakpoints:
+
+- taskiq runs tasks in a **forked child process**, not the process debugpy is
+  attached to. VS Code follows the fork by itself (`subProcess` defaults to
+  true) and opens a second session for the child — that child session is where
+  a breakpoint inside a task body actually hits, and with `--wait-for-client`
+  it is also what unblocks the consumer. Seeing two entries per worker in the
+  CALL STACK panel is expected, and the queue stays untouched until the second
+  one appears.
+- Breakpoints in the **scheduler** fire when a schedule comes due, not when the
+  task body runs. For the body, attach to a worker.
+
+To run the stack without attaching anything, override the commands:
+
+```bash
+docker compose -f docker-compose.dev.yml run --rm --service-ports web \
+  uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+
+docker compose -f docker-compose.dev.yml run --rm --no-deps worker sh -c "\
+  taskiq worker src.tasks.taskiq_setup:broker_schedule --workers 1 & \
+  taskiq worker src.tasks.taskiq_setup:broker --workers 1 & wait"
+
+docker compose -f docker-compose.dev.yml run --rm --no-deps scheduler \
+  taskiq scheduler src.tasks.taskiq_setup:scheduler
+```
+
+Trigger a task by hand without waiting for a cron:
+
+```bash
+curl -X POST localhost:8000/request/notify/<request_id>   # broker
+curl -X POST localhost:8000/request/open_summary/          # broker_schedule
+```
 
 Notes:
 
@@ -234,6 +294,93 @@ docker compose -f docker-compose.dev.yml up -d --build
 - `requirements.in` → prod dependencies (fastapi, sqlmodel, sqlalchemy[asyncio], psycopg, alembic...)
 - `requirements.dev.in` → dev tools on top of prod (pytest, httpx, ruff, debugpy)
 - The dev image installs `requirements.dev.txt`, the prod image installs `requirements.txt` (Dockerfile `REQUIREMENTS` build arg).
+
+## Background Tasks (Taskiq)
+
+Redis-backed. Three processes share one image, told apart by the `COMMAND`
+environment variable:
+
+| Service | Role |
+|---|---|
+| `web` | Produces tasks. Never consumes — the broker starts in the FastAPI lifespan only when `is_worker_process` is false. |
+| `worker` | Consumes. Runs **two** taskiq workers, one per stream (see below). |
+| `scheduler` | Dispatches cron runs and retry backoff. Must stay a singleton. |
+
+### Two brokers, one Redis
+
+`src/tasks/taskiq_setup.py` builds two stream brokers over separate Redis
+databases:
+
+- **`broker`** — work the API dispatches.
+- **`broker_schedule`** — everything the scheduler dispatches: cron runs and
+  retry backoff. Kept on its own stream so a backlog of scheduled work cannot
+  starve live requests.
+
+Both are consumed by the `worker` container, which is why its command starts
+two taskiq processes. Consuming only `broker` would leave every scheduled task
+sitting in Redis forever.
+
+`RedisStreamBroker` has no delayed delivery of its own, so retry backoff is
+realised by writing the retry to a schedule source and letting the scheduler
+dispatch it at the target time — which is why `scheduler` is required even if
+you never write a cron task.
+
+### Writing a task
+
+```python
+from src.tasks.taskiq_setup import broker
+from src.tasks.defaults import RETRYABLE
+
+@broker.task()                    # not retried on failure
+async def send_something_task(request_id: str) -> None: ...
+
+@broker.task(**RETRYABLE)         # retried, up to 3 times with backoff
+async def recompute_something_task(request_id: str) -> None: ...
+```
+
+Enqueue with `await send_something_task.kiq(request_id)`.
+
+**Retry is opt-in.** `SmartRetryMiddleware` runs with `default_retry_label=False`,
+so a task is retried only when it says so. Most tasks here end in a
+side-effect a citizen can observe — an SMS, an e-mail, a new row — where a
+blind retry duplicates it. Mark a task `RETRYABLE` only when it is idempotent
+or guards against duplicates. See `src/tasks/defaults.py`.
+
+For a session, depend on `get_task_session`:
+
+```python
+from taskiq import TaskiqDepends
+from src.database import get_task_session
+
+async def my_task(db: AsyncSession = TaskiqDepends(get_task_session)) -> None: ...
+```
+
+### Registering a new task module
+
+Add an import line to `_register_tasks()` at the bottom of
+`src/tasks/taskiq_setup.py`. taskiq's `--fs-discover` only globs `**/tasks.py`,
+which matches nothing in this layout, so registration is explicit — the same
+shape `src/models/categories/sqlmodels/__init__.py` uses for models. Forget it
+and the worker rejects the message with `task ... is not found`.
+
+### Cron
+
+```python
+from src.tasks.taskiq_setup import broker_schedule
+
+@broker_schedule.task(schedule=[{"cron": "0 8 * * *"}], **RETRYABLE)
+async def cron_something(...) -> None: ...
+```
+
+Cron tasks go on `broker_schedule`, not `broker`.
+
+```bash
+# Follow worker output
+docker compose -f docker-compose.dev.yml logs -f worker
+
+# Follow scheduler output
+docker compose -f docker-compose.dev.yml logs -f scheduler
+```
 
 ## Linting and Formatting
 

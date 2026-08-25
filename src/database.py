@@ -25,3 +25,14 @@ SessionLocal = async_sessionmaker(
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
     async with SessionLocal() as session:
         yield session
+
+
+async def get_task_session() -> AsyncGenerator[AsyncSession, None]:
+    """Session for Taskiq tasks.
+
+    Separate from get_session because a task's lifetime is not a request's: it
+    is not tied to a response, and holding a connection for the whole run would
+    keep it checked out far longer than an endpoint ever does.
+    """
+    async with SessionLocal() as session:
+        yield session

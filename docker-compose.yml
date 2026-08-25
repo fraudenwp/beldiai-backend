@@ -1,11 +1,66 @@
+x-common-env: &common-env
+  # External database URL, e.g. postgresql+psycopg://user:pass@host:5432/dbname
+  DATABASE_URL: ${DATABASE_URL}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+  ENV: production
+  PYTHONUNBUFFERED: "1"
+
 services:
-  backend:
+  web:
     build: .
-    container_name: beldiai-backend
     ports:
       - "8000:8000"
     environment:
-      - ENV=production
-      # External database URL, e.g. postgresql+psycopg://user:pass@host:5432/dbname
-      - DATABASE_URL=${DATABASE_URL}
+      <<: *common-env
+      COMMAND: web
     restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    environment:
+      <<: *common-env
+      COMMAND: worker
+    # Both streams: `broker` for API-dispatched work, `broker_schedule` for what
+    # the scheduler dispatches (cron and retry backoff).
+    command: >
+      sh -c "
+        taskiq worker src.tasks.taskiq_setup:broker_schedule --log-level INFO &
+        SCHEDULE_PID=$$!
+        taskiq worker src.tasks.taskiq_setup:broker --log-level INFO &
+        BROKER_PID=$$!
+        wait $$BROKER_PID $$SCHEDULE_PID
+      "
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  scheduler:
+    build: .
+    environment:
+      <<: *common-env
+      COMMAND: scheduler
+    command: taskiq scheduler src.tasks.taskiq_setup:scheduler --log-level INFO
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    # Tasks that are queued but not yet consumed must survive a restart
+    command: redis-server --appendonly yes
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  redisdata:

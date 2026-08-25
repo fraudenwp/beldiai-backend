@@ -9,3 +9,6 @@ alembic
 orjson
 # uuid.uuid7 only lands in Python 3.14; the runtime image is 3.12
 uuid-utils
+# Background tasks. [reload] gives the worker --reload in dev.
+taskiq[reload,orjson]
+taskiq-redis < 1.2.3 # do not change (1.2.3 has a bug that causes the taskiq worker to crash)
