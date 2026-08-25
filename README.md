@@ -1,8 +1,34 @@
 # BeldiAI Backend
 
-Async FastAPI + SQLModel + PostgreSQL backend running in Docker. Development uses a local Postgres container; production connects to an external database via `DATABASE_URL`.
+Backend for a municipal complaint and smart-petition system: citizens file
+complaints, requests and suggestions, which are classified, prioritised, routed
+to the responsible department and turned into formal petitions. Citizens follow
+their case with a tracking code, without needing an account.
+
+Async FastAPI + SQLModel + PostgreSQL, with Taskiq over Redis for background
+work, all running in Docker. Development uses a local Postgres container;
+production connects to an external database via `DATABASE_URL`.
 
 Everything from the endpoints down to the database driver is async (`create_async_engine` + `AsyncSession` over psycopg 3).
+
+The frontend lives in a separate repository: [beldiai-frontend](https://github.com/fraudenwp/beldiai-frontend).
+
+## Team
+
+Built at **Etkin.ai** as an internship project.
+
+Led by **Ömer Yahya Diri** ([@fraudenwp](https://github.com/fraudenwp)) — project
+direction, architecture, the conventions this codebase follows, task breakdown
+and code review.
+
+Interns:
+
+| | |
+|---|---|
+| **Ozan Anar** | [@ozananr](https://github.com/ozananr) |
+| **Harun Yahya Aydın** | [@Harun-Yahya-Aydin](https://github.com/Harun-Yahya-Aydin) |
+| **Recep Koca** | [@rcpkca34](https://github.com/rcpkca34) |
+| **İbrahim Yılmaz** | [@ibrahimyilmaz24](https://github.com/ibrahimyilmaz24) |
 
 ## Project Structure
 
