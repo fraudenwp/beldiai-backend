@@ -31,6 +31,14 @@ anyio==4.14.2
     #   starlette
     #   taskiq
     #   watchfiles
+argon2-cffi==25.1.0
+    # via
+    #   -c requirements.txt
+    #   -r requirements.in
+argon2-cffi-bindings==26.1.0
+    # via
+    #   -c requirements.txt
+    #   argon2-cffi
 attrs==26.1.0
     # via
     #   -c requirements.txt
@@ -39,9 +47,19 @@ certifi==2026.7.22
     # via
     #   httpcore
     #   httpx
+cffi==2.1.1
+    # via
+    #   -c requirements.txt
+    #   argon2-cffi-bindings
 click==8.4.2
     # via
     #   -c requirements.txt
+    #   uvicorn
+colorama==0.4.6
+    # via
+    #   -c requirements.txt
+    #   click
+    #   pytest
     #   uvicorn
 debugpy==1.8.21
     # via -r requirements.dev.in
@@ -130,6 +148,10 @@ psycopg-binary==3.3.4
     # via
     #   -c requirements.txt
     #   psycopg
+pycparser==3.0
+    # via
+    #   -c requirements.txt
+    #   cffi
 pycron==3.2.0
     # via
     #   -c requirements.txt
@@ -204,6 +226,10 @@ typing-inspection==0.4.2
     # via
     #   -c requirements.txt
     #   pydantic
+tzdata==2026.3
+    # via
+    #   -c requirements.txt
+    #   psycopg
 uuid-utils==0.17.0
     # via
     #   -c requirements.txt
@@ -212,10 +238,6 @@ uvicorn==0.34.0
     # via
     #   -c requirements.txt
     #   -r requirements.in
-uvloop==0.22.1
-    # via
-    #   -c requirements.txt
-    #   uvicorn
 watchdog==6.0.0
     # via
     #   -c requirements.txt

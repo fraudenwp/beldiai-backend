@@ -21,6 +21,7 @@ class Administrator(AdministratorBase, TableBase, table=True):
     last_name: str = Field(max_length=100, nullable=False)
     email: str = Field(max_length=255, nullable=False, unique=True, index=True)
     is_active: bool = Field(default=True, nullable=False)
+    password_hash: str = Field(max_length=255, nullable=False)
 
 
 class AdministratorCreate(AdministratorBase):
