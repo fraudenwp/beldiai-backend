@@ -19,6 +19,10 @@ REDIS_SCHEDULE_SOURCE_URL = f"{REDIS_URL}/2"
 # Task return values, short-lived
 REDIS_RESULT_BACKEND_URL = f"{REDIS_URL}/3"
 
+# Revoked refresh tokens (logout), kept on its own DB so flushing it never
+# touches the Taskiq broker/schedule/result data sharing the same instance.
+REDIS_AUTH_DENYLIST_URL = f"{REDIS_URL}/4"
+
 # Set by docker compose per service: web | worker | scheduler
 COMMAND = os.getenv("COMMAND", "web")
 
