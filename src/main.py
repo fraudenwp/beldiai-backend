@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import ORJSONResponse
 
 # Importing the package registers every table model with SQLModel.metadata and
@@ -30,6 +31,15 @@ app = FastAPI(
     version="0.1.0",
     default_response_class=ORJSONResponse,
     lifespan=lifespan,
+)
+
+# Auth is not implemented yet, so every endpoint is open to the frontend
+# origin without credential-based restrictions.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 app.include_router(api_router)
