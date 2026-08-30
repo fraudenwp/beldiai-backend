@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import HTTPException
+from sqlalchemy import and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func, insert, select, update
@@ -11,8 +12,10 @@ from starlette import status
 
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
+from src.constants.role import Role
 from src.models.categories.basemodels.for_sqlmodels.request import RequestResponse
 from src.models.categories.basemodels.response.request import RequestsResponse
+from src.models.categories.sqlmodels.department_staff import DepartmentStaff
 from src.models.categories.sqlmodels.request import (
     Request,
     RequestCreate,
@@ -24,6 +27,7 @@ from src.models.categories.sqlmodels.request_resolution_status_history import (
 from src.models.categories.sqlmodels.request_review_status_history import (
     RequestReviewStatusHistory,
 )
+from src.utils.current_user import CurrentUser
 from src.utils.tracking_code import generate_tracking_code
 
 _TRACKING_CODE_CONSTRAINT = "ix_request_tracking_code"
@@ -65,6 +69,26 @@ class RequestCRUD:
         return RequestResponse.model_validate(request) if request else None
 
     @staticmethod
+    async def _visibility_conditions(
+        current_user: CurrentUser, db: AsyncSession
+    ) -> list:
+        """Extra WHERE conditions enforcing what this caller may see or touch.
+
+        Administrators get none (see everything); citizens are scoped to
+        their own requests; staff to their own department's. A condition
+        that can never match (rather than raising) lets a stale staff
+        account fall through to "sees nothing" instead of a 500.
+        """
+        if current_user.role == Role.CITIZEN:
+            return [Request.user_id == current_user.id]
+        if current_user.role == Role.STAFF:
+            staff = await db.get(DepartmentStaff, current_user.id)
+            if staff is None:
+                return [Request.id.is_(None)]
+            return [Request.department_id == staff.department_id]
+        return []
+
+    @staticmethod
     async def create_request(data: RequestCreate, db: AsyncSession) -> RequestResponse:
         """Create a request filed by a signed-in citizen or guest.
 
@@ -100,9 +124,11 @@ class RequestCRUD:
 
     @staticmethod
     async def read_request(
-        request_id: str, db: AsyncSession
+        request_id: str, db: AsyncSession, current_user: CurrentUser
     ) -> Optional[RequestResponse]:
-        return await RequestCRUD._read_one(Request.id == request_id, db)
+        conditions = [Request.id == request_id]
+        conditions += await RequestCRUD._visibility_conditions(current_user, db)
+        return await RequestCRUD._read_one(and_(*conditions), db)
 
     @staticmethod
     async def read_request_by_tracking_code(
@@ -116,6 +142,7 @@ class RequestCRUD:
         skip: int,
         limit: int,
         db: AsyncSession,
+        current_user: CurrentUser,
         department_id: Optional[str] = None,
         request_category_id: Optional[str] = None,
         request_type_id: Optional[str] = None,
@@ -135,6 +162,7 @@ class RequestCRUD:
             Request.resolution_status: resolution_status,
         }
         conditions = [Request.deleted_at.is_(None)]
+        conditions += await RequestCRUD._visibility_conditions(current_user, db)
         conditions += [
             column == value for column, value in supplied.items() if value is not None
         ]
@@ -159,35 +187,38 @@ class RequestCRUD:
 
     @staticmethod
     async def update_request(
-        request_id: str, data: RequestUpdate, db: AsyncSession
+        request_id: str,
+        data: RequestUpdate,
+        db: AsyncSession,
+        current_user: CurrentUser,
+        changed_by_staff_id: Optional[str] = None,
+        changed_by_administrator_id: Optional[str] = None,
     ) -> Optional[RequestResponse]:
-        """Partial update. A review_status or resolution_status change is also
-        journalled to its history table, in the same commit as the update.
+        """Partial update, restricted to staff/administrator (controller's
+        Depends). Staff may only touch their own department's requests --
+        that scope is folded into the WHERE clause so an out-of-scope id
+        behaves exactly like a missing one.
         """
         payload = data.model_dump(exclude_unset=True)
-
-        # These two belong on the history rows only; Request has no such columns.
         changed_by = {
-            "changed_by_staff_id": payload.pop("changed_by_staff_id", None),
-            "changed_by_administrator_id": payload.pop(
-                "changed_by_administrator_id", None
-            ),
+            "changed_by_staff_id": changed_by_staff_id,
+            "changed_by_administrator_id": changed_by_administrator_id,
         }
 
         if not payload:
-            return await RequestCRUD.read_request(request_id, db)
+            return await RequestCRUD.read_request(request_id, db, current_user)
 
         # Read first: the history rows need the values being replaced.
-        previous = await RequestCRUD.read_request(request_id, db)
+        previous = await RequestCRUD.read_request(request_id, db, current_user)
         if previous is None:
             return None
 
+        conditions = [Request.id == request_id, Request.deleted_at.is_(None)]
+        conditions += await RequestCRUD._visibility_conditions(current_user, db)
+
         try:
             result = await db.execute(
-                update(Request)
-                .where(Request.id == request_id, Request.deleted_at.is_(None))
-                .values(**payload)
-                .returning(Request)
+                update(Request).where(*conditions).values(**payload).returning(Request)
             )
         except IntegrityError as error:
             await db.rollback()
@@ -195,7 +226,7 @@ class RequestCRUD:
 
         request = result.scalars().one_or_none()
         if request is None:
-            # Soft-deleted between the read above and this update
+            # Soft-deleted, or out of this staff member's department
             await db.rollback()
             return None
 
@@ -211,14 +242,23 @@ class RequestCRUD:
         return RequestResponse.model_validate(request)
 
     @staticmethod
-    async def delete_request(request_id: str, db: AsyncSession) -> bool:
-        """Soft delete. Returns False when the row is missing or already gone."""
-        result = await db.execute(
+    async def delete_request(
+        request_id: str, db: AsyncSession, current_user: CurrentUser
+    ) -> bool:
+        """Soft delete. Citizens may only delete their own request;
+        administrators may delete any (staff is excluded at the controller).
+        """
+        conditions = [Request.id == request_id, Request.deleted_at.is_(None)]
+        if current_user.role == Role.CITIZEN:
+            conditions.append(Request.user_id == current_user.id)
+
+        stmt = (
             update(Request)
-            .where(Request.id == request_id, Request.deleted_at.is_(None))
+            .where(*conditions)
             .values(deleted_at=datetime.now())
             .returning(Request.id)
         )
-        deleted = result.scalar() is not None
+        result = await db.execute(stmt)
+        deleted_id = result.scalar()
         await db.commit()
-        return deleted
+        return deleted_id is not None
