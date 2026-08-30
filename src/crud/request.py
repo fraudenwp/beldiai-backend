@@ -138,6 +138,14 @@ class RequestCRUD:
         return await RequestCRUD._read_one(Request.tracking_code == tracking_code, db)
 
     @staticmethod
+    async def request_exists(request_id: str, db: AsyncSession) -> bool:
+        """Existence check with no visibility scoping -- for internal/background
+        uses (e.g. the notification task) that aren't a citizen/staff/admin
+        request and have no current_user to scope against.
+        """
+        return await RequestCRUD._read_one(Request.id == request_id, db) is not None
+
+    @staticmethod
     async def read_requests(
         skip: int,
         limit: int,
