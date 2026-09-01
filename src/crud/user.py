@@ -23,7 +23,16 @@ _CONFLICT_DETAILS = {
 def _conflict(error: IntegrityError) -> HTTPException:
     """Name the column whose unique index rejected the write."""
     constraint = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
-    detail = _CONFLICT_DETAILS.get(constraint, "user-already-exists")
+    if constraint in _CONFLICT_DETAILS:
+        detail = _CONFLICT_DETAILS[constraint]
+    else:
+        err_msg = str(error).lower()
+        if "ix_user_username" in err_msg or "user.username" in err_msg or "username" in err_msg:
+            detail = "username-already-exists"
+        elif "ix_user_email" in err_msg or "user.email" in err_msg or "email" in err_msg:
+            detail = "email-already-exists"
+        else:
+            detail = "user-already-exists"
     return HTTPException(status.HTTP_409_CONFLICT, detail)
 
 
@@ -34,6 +43,26 @@ class UserCRUD:
     async def read_user(user_id: str, db: AsyncSession) -> Optional[UserResponse]:
         result = await db.execute(
             select(User).where(User.id == user_id, User.deleted_at.is_(None))
+        )
+        user = result.scalars().one_or_none()
+        return UserResponse.model_validate(user) if user else None
+
+    @staticmethod
+    async def read_user_by_username(
+        username: str, db: AsyncSession
+    ) -> Optional[UserResponse]:
+        result = await db.execute(
+            select(User).where(User.username == username, User.deleted_at.is_(None))
+        )
+        user = result.scalars().one_or_none()
+        return UserResponse.model_validate(user) if user else None
+
+    @staticmethod
+    async def read_user_by_email(
+        email: str, db: AsyncSession
+    ) -> Optional[UserResponse]:
+        result = await db.execute(
+            select(User).where(User.email == email, User.deleted_at.is_(None))
         )
         user = result.scalars().one_or_none()
         return UserResponse.model_validate(user) if user else None
