@@ -1,6 +1,7 @@
 """Pytest fixtures for BeldiAI backend tests."""
 
 import asyncio
+import sys
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -12,6 +13,9 @@ import src.models.categories.sqlmodels  # noqa: F401
 from src.database import DATABASE_URL, get_session
 from src.main import app
 
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 
 @pytest.fixture(scope="session")
 def event_loop():
@@ -19,6 +23,7 @@ def event_loop():
     loop = asyncio.get_event_loop_policy().new_event_loop()
     yield loop
     loop.close()
+
 
 
 @pytest.fixture(scope="session")
