@@ -8,9 +8,9 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
+import src.models.categories.sqlmodels  # noqa: F401
 from src.database import DATABASE_URL, get_session
 from src.main import app
-import src.models.categories.sqlmodels  # noqa: F401
 
 
 @pytest.fixture(scope="session")
