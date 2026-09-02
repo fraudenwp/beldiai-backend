@@ -1,4 +1,6 @@
 fastapi
+# Multipart form / file upload support -- fastapi's UploadFile needs this
+python-multipart
 pydantic[email]
 uvicorn[standard]
 sqlalchemy[asyncio]
@@ -14,3 +16,6 @@ taskiq[reload,orjson]
 taskiq-redis < 1.2.3 # do not change (1.2.3 has a bug that causes the taskiq worker to crash)
 pyjwt
 argon2-cffi
+# Sniffs an uploaded file's real MIME type from its content, for request-file
+# upload validation -- never trusts the client-supplied Content-Type.
+filetype
