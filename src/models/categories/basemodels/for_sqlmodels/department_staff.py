@@ -11,3 +11,4 @@ class DepartmentStaffResponse(ResponseBase):
     last_name: str
     email: str
     phone: Optional[str] = None
+    is_active: bool

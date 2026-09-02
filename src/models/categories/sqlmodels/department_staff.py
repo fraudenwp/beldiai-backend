@@ -17,6 +17,7 @@ class DepartmentStaffBase(SQLModel):
     last_name: str = Field(max_length=100)
     email: str = Field(max_length=255)
     phone: Optional[str] = Field(default=None, max_length=10)
+    is_active: bool = Field(default=True)
 
 
 class DepartmentStaff(DepartmentStaffBase, TableBase, table=True):
@@ -42,7 +43,13 @@ class DepartmentStaff(DepartmentStaffBase, TableBase, table=True):
 
 
 class DepartmentStaffCreate(DepartmentStaffBase):
-    """Request body for creating a department staff member."""
+    """Request body for creating a department staff member.
+
+    Carries the plaintext password, hashed in the crud layer. The response
+    model has no password field, so it is never echoed back.
+    """
+
+    password: str = Field(min_length=8, max_length=128)
 
 
 class DepartmentStaffUpdate(SQLModel):
@@ -53,3 +60,4 @@ class DepartmentStaffUpdate(SQLModel):
     last_name: Optional[str] = Field(default=None, max_length=100)
     email: Optional[str] = Field(default=None, max_length=255)
     phone: Optional[str] = Field(default=None, max_length=10)
+    is_active: Optional[bool] = Field(default=None)

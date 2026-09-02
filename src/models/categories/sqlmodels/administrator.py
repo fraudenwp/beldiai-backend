@@ -25,7 +25,13 @@ class Administrator(AdministratorBase, TableBase, table=True):
 
 
 class AdministratorCreate(AdministratorBase):
-    """Request body for creating an administrator."""
+    """Request body for creating an administrator.
+
+    Carries the plaintext password, hashed in the crud layer. The response
+    model has no password field, so it is never echoed back.
+    """
+
+    password: str = Field(min_length=8, max_length=128)
 
 
 class AdministratorUpdate(SQLModel):

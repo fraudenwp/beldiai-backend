@@ -18,8 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlmodel import SQLModel
 
 import src.models.categories.sqlmodels  # noqa: F401
+from src.constants.role import Role
 from src.database import get_session
 from src.main import app
+from src.models.categories.sqlmodels.administrator import Administrator
+from src.utils.password import hash_password
+from src.utils.token import create_access_token
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
@@ -76,3 +80,27 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
     app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def admin_client(
+    client: AsyncClient, db_session: AsyncSession
+) -> AsyncGenerator[AsyncClient, None]:
+    """A client authenticated as an administrator.
+
+    Most user endpoints are administrator-or-self, so a test that manages
+    other people's accounts needs one. The row is created through the session
+    the test already uses, so it disappears with the rollback.
+    """
+    administrator = Administrator(
+        first_name="Test",
+        last_name="Administrator",
+        email="test-administrator@example.com",
+        password_hash=hash_password("test-password-123"),
+    )
+    db_session.add(administrator)
+    await db_session.flush()
+
+    token = create_access_token(administrator.id, Role.ADMINISTRATOR)
+    client.headers["Authorization"] = f"Bearer {token}"
+    yield client
