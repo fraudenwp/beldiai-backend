@@ -20,6 +20,7 @@ async def test_create_user_success(client: AsyncClient):
         "email": "johndoe@example.com",
         "full_name": "John Doe",
         "is_active": True,
+        "password": "test-password-123",
     }
     response = await client.post("/user/", json=payload)
     assert response.status_code == 200
@@ -39,6 +40,7 @@ async def test_create_user_case_insensitive_username_conflict(client: AsyncClien
         "username": "TestUser",
         "email": "testuser1@example.com",
         "full_name": "Test User",
+        "password": "test-password-123",
     }
     response1 = await client.post("/user/", json=payload1)
     assert response1.status_code == 200
@@ -47,6 +49,7 @@ async def test_create_user_case_insensitive_username_conflict(client: AsyncClien
         "username": "testuser",  # Same username in lowercase
         "email": "testuser2@example.com",
         "full_name": "Test User Duplicate",
+        "password": "test-password-123",
     }
     response2 = await client.post("/user/", json=payload2)
     assert response2.status_code == 409
@@ -60,6 +63,7 @@ async def test_create_user_case_insensitive_email_conflict(client: AsyncClient):
         "username": "emailtest1",
         "email": "User@Example.COM",
         "full_name": "Email User 1",
+        "password": "test-password-123",
     }
     response1 = await client.post("/user/", json=payload1)
     assert response1.status_code == 200
@@ -68,6 +72,7 @@ async def test_create_user_case_insensitive_email_conflict(client: AsyncClient):
         "username": "emailtest2",
         "email": "user@example.com",  # Same email in lowercase
         "full_name": "Email User 2",
+        "password": "test-password-123",
     }
     response2 = await client.post("/user/", json=payload2)
     assert response2.status_code == 409
@@ -81,6 +86,7 @@ async def test_read_user_by_id_and_not_found(client: AsyncClient):
         "username": "readuser",
         "email": "readuser@example.com",
         "full_name": "Read User",
+        "password": "test-password-123",
     }
     create_res = await client.post("/user/", json=payload)
     assert create_res.status_code == 200
@@ -127,6 +133,7 @@ async def test_partial_update_user(client: AsyncClient):
             "email": "patchuser@example.com",
             "full_name": "Original Name",
             "is_active": True,
+            "password": "test-password-123",
         },
     )
     assert create_res.status_code == 200
@@ -161,6 +168,7 @@ async def test_delete_user_and_soft_delete(client: AsyncClient):
             "username": "deleteuser",
             "email": "deleteuser@example.com",
             "full_name": "Delete Me",
+            "password": "test-password-123",
         },
     )
     assert create_res.status_code == 200
@@ -190,6 +198,7 @@ async def test_invalid_input_validation(client: AsyncClient):
             "username": "ab",
             "email": "valid@example.com",
             "full_name": "Short Name",
+            "password": "test-password-123",
         },
     )
     assert short_username_res.status_code == 422
@@ -201,6 +210,7 @@ async def test_invalid_input_validation(client: AsyncClient):
             "username": "validname",
             "email": "not-an-email",
             "full_name": "Valid Name",
+            "password": "test-password-123",
         },
     )
     assert invalid_email_res.status_code == 422
@@ -213,6 +223,7 @@ async def test_crud_unique_field_lookups(db_session: AsyncSession):
         username="cruduniqueuser",
         email="crudunique@example.com",
         full_name="CRUD Unique User",
+        password="test-password-123",
     )
     created = await UserCRUD.create_user(user_in, db_session)
     assert created.id is not None

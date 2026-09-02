@@ -53,7 +53,15 @@ class User(UserBase, TableBase, table=True):
 
 
 class UserCreate(UserBase):
-    """Request body for creating a user."""
+    """Request body for creating a user.
+
+    Carries the plaintext password, which is hashed in the crud layer and
+    never stored or echoed back -- UserResponse has no password field.
+    Without this the table's non-null password_hash could never be filled,
+    so no citizen account could be created at all.
+    """
+
+    password: str = Field(min_length=8, max_length=128)
 
 
 class UserUpdate(SQLModel):
