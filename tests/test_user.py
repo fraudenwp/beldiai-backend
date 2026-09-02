@@ -80,7 +80,7 @@ async def test_create_user_case_insensitive_email_conflict(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_read_user_by_id_and_not_found(client: AsyncClient):
+async def test_read_user_by_id_and_not_found(admin_client: AsyncClient):
     """Reading a user by ID returns 200, unknown ID returns 404."""
     payload = {
         "username": "readuser",
@@ -88,27 +88,27 @@ async def test_read_user_by_id_and_not_found(client: AsyncClient):
         "full_name": "Read User",
         "password": "test-password-123",
     }
-    create_res = await client.post("/user/", json=payload)
+    create_res = await admin_client.post("/user/", json=payload)
     assert create_res.status_code == 200
     user_id = create_res.json()["id"]
 
     # Read existing
-    get_res = await client.get(f"/user/{user_id}")
+    get_res = await admin_client.get(f"/user/{user_id}")
     assert get_res.status_code == 200
     assert get_res.json()["id"] == user_id
     assert get_res.json()["username"] == "readuser"
 
     # Read non-existent
-    unknown_res = await client.get("/user/non-existent-user-id-12345")
+    unknown_res = await admin_client.get("/user/non-existent-user-id-12345")
     assert unknown_res.status_code == 404
     assert unknown_res.json()["detail"] == "user-not-found"
 
 
 @pytest.mark.asyncio
-async def test_read_users_pagination(client: AsyncClient):
+async def test_read_users_pagination(admin_client: AsyncClient):
     """Paging through users respects skip and limit, and returns UsersResponse."""
     # List users
-    response = await client.get("/user/?skip=0&limit=10")
+    response = await admin_client.get("/user/?skip=0&limit=10")
     assert response.status_code == 200
     data = response.json()
     assert "total" in data
@@ -116,17 +116,17 @@ async def test_read_users_pagination(client: AsyncClient):
     assert isinstance(data["users"], list)
 
     # Invalid pagination parameters must return 422
-    invalid_skip = await client.get("/user/?skip=-1&limit=10")
+    invalid_skip = await admin_client.get("/user/?skip=-1&limit=10")
     assert invalid_skip.status_code == 422
 
-    invalid_limit = await client.get("/user/?skip=0&limit=0")
+    invalid_limit = await admin_client.get("/user/?skip=0&limit=0")
     assert invalid_limit.status_code == 422
 
 
 @pytest.mark.asyncio
-async def test_partial_update_user(client: AsyncClient):
+async def test_partial_update_user(admin_client: AsyncClient):
     """PATCH updates only provided fields and leaves omitted fields unchanged."""
-    create_res = await client.post(
+    create_res = await admin_client.post(
         "/user/",
         json={
             "username": "patchuser",
@@ -140,7 +140,7 @@ async def test_partial_update_user(client: AsyncClient):
     user_id = create_res.json()["id"]
 
     # Partial update: only full_name
-    patch_res = await client.patch(
+    patch_res = await admin_client.patch(
         f"/user/{user_id}",
         json={"full_name": "Updated Name"},
     )
@@ -152,7 +152,7 @@ async def test_partial_update_user(client: AsyncClient):
     assert updated_data["is_active"] is True
 
     # 404 on unknown ID
-    unknown_patch = await client.patch(
+    unknown_patch = await admin_client.patch(
         "/user/non-existent-id",
         json={"full_name": "Ghost"},
     )
@@ -160,9 +160,9 @@ async def test_partial_update_user(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_delete_user_and_soft_delete(client: AsyncClient):
+async def test_delete_user_and_soft_delete(admin_client: AsyncClient):
     """Deleting a user returns 200 with a message; later reads and deletes 404."""
-    create_res = await client.post(
+    create_res = await admin_client.post(
         "/user/",
         json={
             "username": "deleteuser",
@@ -175,16 +175,16 @@ async def test_delete_user_and_soft_delete(client: AsyncClient):
     user_id = create_res.json()["id"]
 
     # Delete existing user -> 200 with an i18n message key
-    delete_res = await client.delete(f"/user/{user_id}")
+    delete_res = await admin_client.delete(f"/user/{user_id}")
     assert delete_res.status_code == 200
     assert delete_res.json()["message"] == "user-deleted"
 
     # Subsequent GET -> 404
-    get_res = await client.get(f"/user/{user_id}")
+    get_res = await admin_client.get(f"/user/{user_id}")
     assert get_res.status_code == 404
 
     # Subsequent DELETE -> 404
-    delete_again_res = await client.delete(f"/user/{user_id}")
+    delete_again_res = await admin_client.delete(f"/user/{user_id}")
     assert delete_again_res.status_code == 404
 
 

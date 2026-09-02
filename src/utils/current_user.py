@@ -20,7 +20,7 @@ keeps them distinct.
 
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette import status
@@ -66,5 +66,29 @@ def require_role(*allowed_roles: Role):
         if current_user.role not in allowed_roles:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "insufficient-role")
         return current_user
+
+    return _check
+
+
+def require_self_or_administrator(path_param: str):
+    """Build a dependency letting the owner of a row, or any administrator, in.
+
+    `path_param` names the path parameter carrying the row's id, which is
+    compared against the caller's own id. Staff get nothing here: another
+    citizen's account is not theirs to read or edit.
+
+    Refuses with 404 rather than 403, because a 403 would confirm that the id
+    belongs to a real account -- exactly what someone enumerating ids wants.
+    """
+
+    async def _check(
+        request: Request,
+        current_user: CurrentUser = Depends(get_current_user),
+    ) -> CurrentUser:
+        if current_user.role == Role.ADMINISTRATOR:
+            return current_user
+        if request.path_params.get(path_param) == current_user.id:
+            return current_user
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "user-not-found")
 
     return _check

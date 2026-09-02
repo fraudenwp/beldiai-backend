@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
+from src.constants.role import Role
 from src.crud.request_category import RequestCategoryCRUD
 from src.database import get_session
 from src.models.categories.basemodels.for_sqlmodels.request_category import (
@@ -19,6 +20,7 @@ from src.models.categories.sqlmodels.request_category import (
     RequestCategoryCreate,
     RequestCategoryUpdate,
 )
+from src.utils.current_user import CurrentUser, require_role
 
 router = APIRouter(prefix="/request_category", tags=["request_category"])
 
@@ -64,6 +66,7 @@ class RequestCategoryController:
     )
     async def create_request_category(
         data: RequestCategoryCreate,
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
         db: AsyncSession = Depends(get_session),
     ):
         return await RequestCategoryCRUD.create_request_category(data, db)
@@ -77,6 +80,7 @@ class RequestCategoryController:
     async def update_request_category(
         request_category_id: str,
         data: RequestCategoryUpdate,
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
         db: AsyncSession = Depends(get_session),
     ):
         request_category = await RequestCategoryCRUD.update_request_category(
@@ -94,6 +98,7 @@ class RequestCategoryController:
     )
     async def delete_request_category(
         request_category_id: str,
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
         db: AsyncSession = Depends(get_session),
     ):
         if not await RequestCategoryCRUD.delete_request_category(

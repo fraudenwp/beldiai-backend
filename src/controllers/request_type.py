@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
+from src.constants.role import Role
 from src.crud.request_type import RequestTypeCRUD
 from src.database import get_session
 from src.models.categories.basemodels.for_sqlmodels.request_type import (
@@ -19,6 +20,7 @@ from src.models.categories.sqlmodels.request_type import (
     RequestTypeCreate,
     RequestTypeUpdate,
 )
+from src.utils.current_user import CurrentUser, require_role
 
 router = APIRouter(prefix="/request_type", tags=["request_type"])
 
@@ -62,6 +64,7 @@ class RequestTypeController:
     )
     async def create_request_type(
         data: RequestTypeCreate,
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
         db: AsyncSession = Depends(get_session),
     ):
         return await RequestTypeCRUD.create_request_type(data, db)
@@ -75,6 +78,7 @@ class RequestTypeController:
     async def update_request_type(
         request_type_id: str,
         data: RequestTypeUpdate,
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
         db: AsyncSession = Depends(get_session),
     ):
         request_type = await RequestTypeCRUD.update_request_type(
@@ -92,6 +96,7 @@ class RequestTypeController:
     )
     async def delete_request_type(
         request_type_id: str,
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
         db: AsyncSession = Depends(get_session),
     ):
         if not await RequestTypeCRUD.delete_request_type(request_type_id, db):
