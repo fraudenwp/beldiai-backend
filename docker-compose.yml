@@ -1,6 +1,7 @@
 x-common-env: &common-env
   # External database URL, e.g. postgresql+psycopg://user:pass@host:5432/dbname
   DATABASE_URL: ${DATABASE_URL}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY}
   REDIS_URL: ${REDIS_URL:-redis://redis:6379}
   ENV: production
   PYTHONUNBUFFERED: "1"

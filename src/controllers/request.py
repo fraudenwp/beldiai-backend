@@ -8,6 +8,7 @@ from starlette import status
 
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
+from src.constants.role import Role
 from src.crud.request import RequestCRUD
 from src.database import get_session
 from src.models.categories.basemodels.for_sqlmodels.request import RequestResponse
@@ -19,6 +20,7 @@ from src.tasks.categories.request import (
     cron_open_request_summary,
     notify_request_created_task,
 )
+from src.utils.current_user import CurrentUser, get_current_user, require_role
 
 router = APIRouter(prefix="/request", tags=["request"])
 
@@ -40,12 +42,14 @@ class RequestController:
         request_type_id: Optional[str] = Query(default=None),
         review_status: Optional[ReviewStatus] = Query(default=None),
         resolution_status: Optional[ResolutionStatus] = Query(default=None),
+        current_user: CurrentUser = Depends(get_current_user),
         db: AsyncSession = Depends(get_session),
     ):
         return await RequestCRUD.read_requests(
             skip,
             limit,
             db,
+            current_user,
             department_id=department_id,
             request_category_id=request_category_id,
             request_type_id=request_type_id,
@@ -74,8 +78,12 @@ class RequestController:
         response_model=RequestResponse,
         status_code=status.HTTP_200_OK,
     )
-    async def read_request(request_id: str, db: AsyncSession = Depends(get_session)):
-        request = await RequestCRUD.read_request(request_id, db)
+    async def read_request(
+        request_id: str,
+        current_user: CurrentUser = Depends(get_current_user),
+        db: AsyncSession = Depends(get_session),
+    ):
+        request = await RequestCRUD.read_request(request_id, db, current_user)
         if request is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
         return request
@@ -101,9 +109,25 @@ class RequestController:
     async def update_request(
         request_id: str,
         data: RequestUpdate,
+        current_user: CurrentUser = Depends(
+            require_role(Role.STAFF, Role.ADMINISTRATOR)
+        ),
         db: AsyncSession = Depends(get_session),
     ):
-        request = await RequestCRUD.update_request(request_id, data, db)
+        changed_by_staff_id = (
+            current_user.id if current_user.role == Role.STAFF else None
+        )
+        changed_by_administrator_id = (
+            current_user.id if current_user.role == Role.ADMINISTRATOR else None
+        )
+        request = await RequestCRUD.update_request(
+            request_id,
+            data,
+            db,
+            current_user,
+            changed_by_staff_id=changed_by_staff_id,
+            changed_by_administrator_id=changed_by_administrator_id,
+        )
         if request is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
         return request
@@ -116,9 +140,12 @@ class RequestController:
     )
     async def delete_request(
         request_id: str,
+        current_user: CurrentUser = Depends(
+            require_role(Role.CITIZEN, Role.ADMINISTRATOR)
+        ),
         db: AsyncSession = Depends(get_session),
     ):
-        if not await RequestCRUD.delete_request(request_id, db):
+        if not await RequestCRUD.delete_request(request_id, db, current_user):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
         return MessageResponse(message="request-deleted")
 
@@ -130,6 +157,7 @@ class RequestController:
     )
     async def enqueue_request_notification(
         request_id: str,
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
         db: AsyncSession = Depends(get_session),
     ):
         """Hand the citizen notification to the worker.
@@ -137,7 +165,7 @@ class RequestController:
         Returns as soon as the message is queued -- watch the worker logs for
         the task_id to see it run.
         """
-        if await RequestCRUD.read_request(request_id, db) is None:
+        if not await RequestCRUD.request_exists(request_id, db):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
 
         task = await notify_request_created_task.kiq(request_id)
@@ -149,7 +177,9 @@ class RequestController:
         response_model=TaskEnqueuedResponse,
         status_code=status.HTTP_200_OK,
     )
-    async def enqueue_open_request_summary():
+    async def enqueue_open_request_summary(
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
+    ):
         """Run the daily summary now instead of waiting for its 08:00 cron.
 
         Goes onto broker_schedule, the same stream the scheduler dispatches to,

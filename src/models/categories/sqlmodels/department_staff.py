@@ -33,6 +33,7 @@ class DepartmentStaff(DepartmentStaffBase, TableBase, table=True):
     last_name: str = Field(max_length=100, nullable=False)
     email: str = Field(max_length=255, unique=True, index=True, nullable=False)
     phone: Optional[str] = Field(default=None, max_length=10, nullable=True)
+    password_hash: str = Field(max_length=255, nullable=False)
 
     department: "Department" = Relationship(
         back_populates="staff",

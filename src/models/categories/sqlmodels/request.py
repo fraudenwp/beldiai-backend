@@ -169,19 +169,19 @@ class RequestCreate(RequestBase):
 
 
 class RequestUpdate(SQLModel):
-    """Request body for a partial update; unset fields are left untouched."""
+    """Request body for a partial update; unset fields are left untouched.
+
+    Deliberately excludes description/neighbourhood/street: those are the
+    citizen's own words, not staff/administrator's to edit. changed_by_*
+    is also excluded -- it comes from the caller's token now, not the body.
+    """
 
     request_type_id: Optional[str] = Field(default=None)
     request_category_id: Optional[str] = Field(default=None)
     department_id: Optional[str] = Field(default=None)
-    description: Optional[str] = Field(default=None, max_length=5000)
-    neighbourhood: Optional[str] = Field(default=None, max_length=150)
-    street: Optional[str] = Field(default=None, max_length=150)
     priority_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     is_spam: Optional[bool] = Field(default=None)
     is_suspicious: Optional[bool] = Field(default=None)
     review_status: Optional[ReviewStatus] = Field(default=None)
     resolution_status: Optional[ResolutionStatus] = Field(default=None)
     resolution_description: Optional[str] = Field(default=None, max_length=5000)
-    changed_by_staff_id: Optional[str] = Field(default=None)
-    changed_by_administrator_id: Optional[str] = Field(default=None)

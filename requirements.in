@@ -12,3 +12,5 @@ uuid-utils
 # Background tasks. [reload] gives the worker --reload in dev.
 taskiq[reload,orjson]
 taskiq-redis < 1.2.3 # do not change (1.2.3 has a bug that causes the taskiq worker to crash)
+pyjwt
+argon2-cffi

@@ -12,6 +12,7 @@ from starlette import status
 from src.models.categories.basemodels.for_sqlmodels.user import UserResponse
 from src.models.categories.basemodels.response.user import UsersResponse
 from src.models.categories.sqlmodels.user import User, UserCreate, UserUpdate
+from src.utils.password import hash_password
 
 # Maps the unique index that rejected a write to the i18n key the client shows
 _CONFLICT_DETAILS = {
@@ -77,10 +78,10 @@ class UserCRUD:
     @staticmethod
     async def create_user(data: UserCreate, db: AsyncSession) -> UserResponse:
         """Let the unique indexes arbitrate: a pre-check would still race."""
+        payload = data.model_dump(exclude={"password"})
+        payload["password_hash"] = hash_password(data.password)
         try:
-            result = await db.execute(
-                insert(User).values(**data.model_dump()).returning(User)
-            )
+            result = await db.execute(insert(User).values(**payload).returning(User))
             user = result.scalars().one()
             await db.commit()
         except IntegrityError as error:

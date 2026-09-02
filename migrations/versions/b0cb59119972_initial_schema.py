@@ -15,9 +15,9 @@ from typing import Sequence, Union
 
 import sqlalchemy as sa
 import sqlmodel
+from alembic import op
 from sqlalchemy.dialects import postgresql
 
-from alembic import op
 from migrations.helpers import create_index_concurrently
 
 # revision identifiers, used by Alembic.

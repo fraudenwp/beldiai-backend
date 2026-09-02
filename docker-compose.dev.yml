@@ -3,6 +3,7 @@
 # simply cannot happen here.
 x-common-env: &common-env
   DATABASE_URL: postgresql+psycopg://beldi:beldi@db:5432/beldi
+  JWT_SECRET_KEY: dev-only-insecure-key-change-me-please
   REDIS_URL: redis://redis:6379
   ENV: development
   # src/ is bind-mounted, so bytecode would land in the host tree and
