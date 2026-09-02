@@ -157,6 +157,7 @@ class RequestController:
     )
     async def enqueue_request_notification(
         request_id: str,
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
         db: AsyncSession = Depends(get_session),
     ):
         """Hand the citizen notification to the worker.
@@ -176,7 +177,9 @@ class RequestController:
         response_model=TaskEnqueuedResponse,
         status_code=status.HTTP_200_OK,
     )
-    async def enqueue_open_request_summary():
+    async def enqueue_open_request_summary(
+        _: CurrentUser = Depends(require_role(Role.ADMINISTRATOR)),
+    ):
         """Run the daily summary now instead of waiting for its 08:00 cron.
 
         Goes onto broker_schedule, the same stream the scheduler dispatches to,
