@@ -1,11 +1,13 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import ORJSONResponse
 
 # Importing the package registers every table model with SQLModel.metadata and
 # the SQLAlchemy class registry, which relationship resolution depends on.
 import src.models.categories.sqlmodels  # noqa: F401
+from src.constants.env import CORS_ALLOW_ORIGINS
 from src.routers.router import api_router
 from src.tasks.taskiq_setup import broker
 
@@ -30,6 +32,17 @@ app = FastAPI(
     version="0.1.0",
     default_response_class=ORJSONResponse,
     lifespan=lifespan,
+)
+
+# Origins come from the environment: a hardcoded localhost would leave
+# production unable to talk to its own frontend. allow_credentials stays off
+# because the browser sends the token in the Authorization header, not a
+# cookie -- turning it on would also forbid the "*" wildcards below.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOW_ORIGINS,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 app.include_router(api_router)

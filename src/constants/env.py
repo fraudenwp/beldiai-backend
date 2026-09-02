@@ -26,6 +26,15 @@ REDIS_AUTH_DENYLIST_URL = f"{REDIS_URL}/4"
 # Set by docker compose per service: web | worker | scheduler
 COMMAND = os.getenv("COMMAND", "web")
 
+# Browser origins allowed to call this API. Comma-separated, because a
+# deployment usually has more than one (apex + www, or staging + preview).
+# The dev default matches `next dev`; production must set the real origins.
+CORS_ALLOW_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ALLOW_ORIGINS", "http://localhost:3000").split(",")
+    if origin.strip()
+]
+
 # JWT signing.
 #
 # The dev fallback below is committed, so it is public: anyone who can read
