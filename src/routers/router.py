@@ -9,6 +9,7 @@ from src.controllers import (
     department_staff,
     request,
     request_category,
+    request_file,
     request_type,
     user,
 )
@@ -20,5 +21,7 @@ api_router.include_router(department.router)
 api_router.include_router(department_staff.router)
 api_router.include_router(request.router)
 api_router.include_router(request_category.router)
+api_router.include_router(request_file.router)
+api_router.include_router(request_file.request_file_router)
 api_router.include_router(request_type.router)
 api_router.include_router(user.router)
