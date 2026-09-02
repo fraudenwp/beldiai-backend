@@ -4,6 +4,8 @@
 -r requirements.in
 
 pytest
+# asyncio_mode=auto in pytest.ini needs this; without it every async test errors
+pytest-asyncio
 httpx
 ruff
 debugpy

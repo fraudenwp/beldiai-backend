@@ -39,6 +39,26 @@ class UserCRUD:
         return UserResponse.model_validate(user) if user else None
 
     @staticmethod
+    async def read_user_by_username(
+        username: str, db: AsyncSession
+    ) -> Optional[UserResponse]:
+        result = await db.execute(
+            select(User).where(User.username == username, User.deleted_at.is_(None))
+        )
+        user = result.scalars().one_or_none()
+        return UserResponse.model_validate(user) if user else None
+
+    @staticmethod
+    async def read_user_by_email(
+        email: str, db: AsyncSession
+    ) -> Optional[UserResponse]:
+        result = await db.execute(
+            select(User).where(User.email == email, User.deleted_at.is_(None))
+        )
+        user = result.scalars().one_or_none()
+        return UserResponse.model_validate(user) if user else None
+
+    @staticmethod
     async def read_users(skip: int, limit: int, db: AsyncSession) -> UsersResponse:
         """Page through users. An empty page is a 200 with an empty list."""
         alive = User.deleted_at.is_(None)
