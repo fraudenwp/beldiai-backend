@@ -10,7 +10,11 @@ from src.models.categories.sqlmodels.user import UserCreate
 
 @pytest.mark.asyncio
 async def test_create_user_success(client: AsyncClient):
-    """Creating a user must return HTTP 201 Created and the created entity."""
+    """Creating a user returns HTTP 200 with the created entity.
+
+    Every endpoint in this project answers 200; see the Layers section of
+    the README.
+    """
     payload = {
         "username": "johndoe",
         "email": "johndoe@example.com",
@@ -18,7 +22,7 @@ async def test_create_user_success(client: AsyncClient):
         "is_active": True,
     }
     response = await client.post("/user/", json=payload)
-    assert response.status_code == 201
+    assert response.status_code == 200
     data = response.json()
     assert data["username"] == "johndoe"
     assert data["email"] == "johndoe@example.com"
@@ -37,7 +41,7 @@ async def test_create_user_case_insensitive_username_conflict(client: AsyncClien
         "full_name": "Test User",
     }
     response1 = await client.post("/user/", json=payload1)
-    assert response1.status_code == 201
+    assert response1.status_code == 200
 
     payload2 = {
         "username": "testuser",  # Same username in lowercase
@@ -58,7 +62,7 @@ async def test_create_user_case_insensitive_email_conflict(client: AsyncClient):
         "full_name": "Email User 1",
     }
     response1 = await client.post("/user/", json=payload1)
-    assert response1.status_code == 201
+    assert response1.status_code == 200
 
     payload2 = {
         "username": "emailtest2",
@@ -79,7 +83,7 @@ async def test_read_user_by_id_and_not_found(client: AsyncClient):
         "full_name": "Read User",
     }
     create_res = await client.post("/user/", json=payload)
-    assert create_res.status_code == 201
+    assert create_res.status_code == 200
     user_id = create_res.json()["id"]
 
     # Read existing
@@ -125,7 +129,7 @@ async def test_partial_update_user(client: AsyncClient):
             "is_active": True,
         },
     )
-    assert create_res.status_code == 201
+    assert create_res.status_code == 200
     user_id = create_res.json()["id"]
 
     # Partial update: only full_name
@@ -150,7 +154,7 @@ async def test_partial_update_user(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_delete_user_and_soft_delete(client: AsyncClient):
-    """Deleting a user returns 204 No Content; subsequent reads and deletes return 404."""
+    """Deleting a user returns 200 with a message; later reads and deletes 404."""
     create_res = await client.post(
         "/user/",
         json={
@@ -159,13 +163,13 @@ async def test_delete_user_and_soft_delete(client: AsyncClient):
             "full_name": "Delete Me",
         },
     )
-    assert create_res.status_code == 201
+    assert create_res.status_code == 200
     user_id = create_res.json()["id"]
 
-    # Delete existing user -> 204 No Content
+    # Delete existing user -> 200 with an i18n message key
     delete_res = await client.delete(f"/user/{user_id}")
-    assert delete_res.status_code == 204
-    assert delete_res.content == b""
+    assert delete_res.status_code == 200
+    assert delete_res.json()["message"] == "user-deleted"
 
     # Subsequent GET -> 404
     get_res = await client.get(f"/user/{user_id}")
@@ -227,4 +231,6 @@ async def test_crud_unique_field_lookups(db_session: AsyncSession):
 
     # Non-existent lookups return None
     assert await UserCRUD.read_user_by_username("nonexistent", db_session) is None
-    assert await UserCRUD.read_user_by_email("nonexistent@example.com", db_session) is None
+    assert (
+        await UserCRUD.read_user_by_email("nonexistent@example.com", db_session) is None
+    )

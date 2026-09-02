@@ -23,16 +23,7 @@ _CONFLICT_DETAILS = {
 def _conflict(error: IntegrityError) -> HTTPException:
     """Name the column whose unique index rejected the write."""
     constraint = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
-    if constraint in _CONFLICT_DETAILS:
-        detail = _CONFLICT_DETAILS[constraint]
-    else:
-        err_msg = str(error).lower()
-        if "ix_user_username" in err_msg or "user.username" in err_msg or "username" in err_msg:
-            detail = "username-already-exists"
-        elif "ix_user_email" in err_msg or "user.email" in err_msg or "email" in err_msg:
-            detail = "email-already-exists"
-        else:
-            detail = "user-already-exists"
+    detail = _CONFLICT_DETAILS.get(constraint, "user-already-exists")
     return HTTPException(status.HTTP_409_CONFLICT, detail)
 
 

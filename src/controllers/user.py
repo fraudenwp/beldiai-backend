@@ -1,12 +1,13 @@
 """User endpoints. Kept thin: each route delegates straight to the crud layer."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from src.crud.user import UserCRUD
 from src.database import get_session
 from src.models.categories.basemodels.for_sqlmodels.user import UserResponse
+from src.models.categories.basemodels.response.base import MessageResponse
 from src.models.categories.basemodels.response.user import UsersResponse
 from src.models.categories.sqlmodels.user import UserCreate, UserUpdate
 
@@ -48,7 +49,7 @@ class UserController:
     @router.post(
         "/",
         response_model=UserResponse,
-        status_code=status.HTTP_201_CREATED,
+        status_code=status.HTTP_200_OK,
     )
     async def create_user(
         data: UserCreate,
@@ -75,8 +76,8 @@ class UserController:
     @staticmethod
     @router.delete(
         "/{user_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-        response_class=Response,
+        response_model=MessageResponse,
+        status_code=status.HTTP_200_OK,
     )
     async def delete_user(
         user_id: str,
@@ -84,5 +85,4 @@ class UserController:
     ):
         if not await UserCRUD.delete_user(user_id, db):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "user-not-found")
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-
+        return MessageResponse(message="user-deleted")
