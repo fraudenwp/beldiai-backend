@@ -93,38 +93,11 @@ def test_render_petition_text_prefers_account_name_over_guest_name():
 
 
 @pytest_asyncio.fixture
-async def department(db_session: AsyncSession) -> Department:
-    dept = Department(name="Fen İşleri", is_active=True)
-    db_session.add(dept)
-    await db_session.flush()
-    return dept
-
-
-@pytest_asyncio.fixture
 async def other_department(db_session: AsyncSession) -> Department:
     dept = Department(name="Park ve Bahçeler", is_active=True)
     db_session.add(dept)
     await db_session.flush()
     return dept
-
-
-@pytest_asyncio.fixture
-async def staff_client(
-    client: AsyncClient, db_session: AsyncSession, department: Department
-) -> AsyncClient:
-    staff = DepartmentStaff(
-        department_id=department.id,
-        first_name="Test",
-        last_name="Personel",
-        email="petition-staff@example.com",
-        password_hash=hash_password("test-password-123"),
-    )
-    db_session.add(staff)
-    await db_session.flush()
-
-    token = create_access_token(staff.id, Role.STAFF)
-    client.headers["Authorization"] = f"Bearer {token}"
-    return client
 
 
 @pytest_asyncio.fixture
@@ -421,3 +394,23 @@ async def test_citizen_cannot_edit_petition(
     )
     assert response.status_code == 403
     assert response.json()["detail"] == "insufficient-role"
+
+
+@pytest.mark.asyncio
+async def test_editing_with_null_content_returns_error_not_crash(
+    staff_client: AsyncClient, guest_request_in_department: Request
+):
+    """content is NOT NULL on the table; explicitly sending null is a
+    distinct value from omitting the field (exclude_unset keeps it), so this
+    must reach the same handled-conflict path generate_petition uses instead
+    of an unhandled IntegrityError."""
+    generated = await staff_client.post(
+        f"/request/{guest_request_in_department.id}/petition"
+    )
+    assert generated.status_code == 200
+
+    response = await staff_client.patch(
+        f"/request/{guest_request_in_department.id}/petition",
+        json={"content": None},
+    )
+    assert response.status_code != 500

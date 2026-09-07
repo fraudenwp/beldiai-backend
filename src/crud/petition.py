@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.sql import insert, select, update
 from starlette import status
 
-from src.crud.request import RequestCRUD
+from src.crud.request import RequestCRUD, _constraint_name
 from src.models.categories.basemodels.for_sqlmodels.petition import PetitionResponse
 from src.models.categories.sqlmodels.petition import Petition, PetitionUpdate
 from src.models.categories.sqlmodels.request import Request
@@ -24,8 +24,7 @@ _CONFLICT_DETAILS = {
 
 def _conflict(error: IntegrityError) -> HTTPException:
     """Name the column whose unique index rejected the write."""
-    constraint = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
-    detail = _CONFLICT_DETAILS.get(constraint, "petition-already-exists")
+    detail = _CONFLICT_DETAILS.get(_constraint_name(error), "petition-already-exists")
     return HTTPException(status.HTTP_409_CONFLICT, detail)
 
 
@@ -33,6 +32,17 @@ class PetitionCRUD:
     """Every read filters out soft-deleted rows. A petition has no delete
     endpoint of its own -- it only disappears when its request does.
     """
+
+    @staticmethod
+    async def _visible_conditions(
+        request_id: str, current_user: CurrentUser, db: AsyncSession
+    ) -> list:
+        """WHERE conditions scoping `request_id` to what this caller may
+        reach -- the same clause generate/read/update all need.
+        """
+        conditions = [Request.id == request_id, Request.deleted_at.is_(None)]
+        conditions += await RequestCRUD._visibility_conditions(current_user, db)
+        return conditions
 
     @staticmethod
     async def _find_request(
@@ -44,8 +54,9 @@ class PetitionCRUD:
         on Request; user is not (most reads never need it), so the template
         renderer's one extra dependency is loaded explicitly here.
         """
-        conditions = [Request.id == request_id, Request.deleted_at.is_(None)]
-        conditions += await RequestCRUD._visibility_conditions(current_user, db)
+        conditions = await PetitionCRUD._visible_conditions(
+            request_id, current_user, db
+        )
         result = await db.execute(
             select(Request).options(selectinload(Request.user)).where(*conditions)
         )
@@ -86,8 +97,9 @@ class PetitionCRUD:
         petition yet all resolve to the same None from one query -- no
         branching that could leak which case it was.
         """
-        conditions = [Request.id == request_id, Request.deleted_at.is_(None)]
-        conditions += await RequestCRUD._visibility_conditions(current_user, db)
+        conditions = await PetitionCRUD._visible_conditions(
+            request_id, current_user, db
+        )
         result = await db.execute(
             select(Petition)
             .join(Request, Petition.request_id == Request.id)
@@ -108,19 +120,24 @@ class PetitionCRUD:
         if not payload:
             return await PetitionCRUD.read_petition(request_id, db, current_user)
 
-        conditions = [Request.id == request_id, Request.deleted_at.is_(None)]
-        conditions += await RequestCRUD._visibility_conditions(current_user, db)
+        conditions = await PetitionCRUD._visible_conditions(
+            request_id, current_user, db
+        )
         visible_request_ids = select(Request.id).where(*conditions)
 
-        result = await db.execute(
-            update(Petition)
-            .where(
-                Petition.request_id.in_(visible_request_ids),
-                Petition.deleted_at.is_(None),
+        try:
+            result = await db.execute(
+                update(Petition)
+                .where(
+                    Petition.request_id.in_(visible_request_ids),
+                    Petition.deleted_at.is_(None),
+                )
+                .values(**payload)
+                .returning(Petition)
             )
-            .values(**payload)
-            .returning(Petition)
-        )
-        petition = result.scalars().one_or_none()
-        await db.commit()
+            petition = result.scalars().one_or_none()
+            await db.commit()
+        except IntegrityError as error:
+            await db.rollback()
+            raise _conflict(error) from error
         return PetitionResponse.model_validate(petition) if petition else None
