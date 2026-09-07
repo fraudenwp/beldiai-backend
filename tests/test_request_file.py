@@ -356,3 +356,24 @@ async def test_duplicate_filename_uploads_dont_collide(
     )
     assert list_res.status_code == 200
     assert len(list_res.json()) == 2
+
+
+async def test_oversized_body_is_rejected_before_it_is_read(client: AsyncClient):
+    """A body over the cap is refused without being received.
+
+    The point is not the 413 -- the endpoint already produced one from
+    upload.size. It is that the bytes never arrive: FastAPI parses multipart
+    before the endpoint runs, so a check inside the endpoint happens after
+    gigabytes have already been spooled to disk. This asserts the ASGI layer
+    turns the request away first.
+    """
+    from src.constants.env import MAX_REQUEST_BODY_BYTES
+
+    oversized = b"x" * (MAX_REQUEST_BODY_BYTES + 1024)
+    response = await client.post(
+        "/request/tracking/TR-DOESNTMATTER/files",
+        files={"upload": ("big.png", oversized, "image/png")},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "request-body-too-large"

@@ -78,3 +78,10 @@ ALLOWED_FILE_TYPES = [
 # Upload size ceiling in megabytes. Enforced before the body is fully read,
 # not after -- see RequestFileCRUD.
 MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "10"))
+
+# The hard cap the ASGI layer enforces before a body is read. Larger than
+# MAX_FILE_SIZE_MB because a multipart body carries boundaries, headers and
+# the other form fields on top of the file itself -- a file exactly at the
+# file limit must not be rejected for its envelope. The per-file limit is
+# still what decides whether an upload is accepted.
+MAX_REQUEST_BODY_BYTES = (MAX_FILE_SIZE_MB + 2) * 1024 * 1024
