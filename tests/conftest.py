@@ -9,8 +9,13 @@ Each test runs inside a transaction that is rolled back afterwards, so tests
 cannot see each other's rows and order never matters.
 """
 
+import asyncio
 import os
+import sys
 from collections.abc import AsyncGenerator
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient

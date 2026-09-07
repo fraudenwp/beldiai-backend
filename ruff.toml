@@ -18,6 +18,8 @@ ignore = [
     "UP007",
     "UP035",
     "UP045",
+    # Windows bind mounts mark all host files as executable in Docker containers.
+    "EXE002",
 ]
 
 [lint.per-file-ignores]
