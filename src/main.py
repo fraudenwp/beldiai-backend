@@ -7,9 +7,10 @@ from fastapi.responses import ORJSONResponse
 # Importing the package registers every table model with SQLModel.metadata and
 # the SQLAlchemy class registry, which relationship resolution depends on.
 import src.models.categories.sqlmodels  # noqa: F401
-from src.constants.env import CORS_ALLOW_ORIGINS
+from src.constants.env import CORS_ALLOW_ORIGINS, MAX_REQUEST_BODY_BYTES
 from src.routers.router import api_router
 from src.tasks.taskiq_setup import broker
+from src.utils.body_size_limit import MaxBodySizeMiddleware
 
 
 @asynccontextmanager
@@ -33,6 +34,11 @@ app = FastAPI(
     default_response_class=ORJSONResponse,
     lifespan=lifespan,
 )
+
+# Outermost: a body over the cap is refused before CORS, routing or the
+# multipart parser ever touch it, so oversized uploads cost nothing to
+# reject. Added last because Starlette applies middleware bottom-up.
+app.add_middleware(MaxBodySizeMiddleware, max_body_size=MAX_REQUEST_BODY_BYTES)
 
 # Origins come from the environment: a hardcoded localhost would leave
 # production unable to talk to its own frontend. allow_credentials stays off
