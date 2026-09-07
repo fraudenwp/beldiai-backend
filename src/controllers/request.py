@@ -10,10 +10,23 @@ from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
 from src.constants.role import Role
 from src.crud.request import RequestCRUD
+from src.crud.request_department_assignment_history import (
+    RequestDepartmentAssignmentHistoryCRUD,
+)
+from src.crud.request_resolution_status_history import (
+    RequestResolutionStatusHistoryCRUD,
+)
+from src.crud.request_review_status_history import RequestReviewStatusHistoryCRUD
 from src.database import get_session
 from src.models.categories.basemodels.for_sqlmodels.request import RequestResponse
 from src.models.categories.basemodels.response.base import MessageResponse
 from src.models.categories.basemodels.response.request import RequestsResponse
+from src.models.categories.basemodels.response.request_history import (
+    RequestCombinedHistoryResponse,
+    RequestDepartmentAssignmentHistoriesResponse,
+    RequestResolutionStatusHistoriesResponse,
+    RequestReviewStatusHistoriesResponse,
+)
 from src.models.categories.basemodels.response.task import TaskEnqueuedResponse
 from src.models.categories.sqlmodels.request import RequestCreate, RequestUpdate
 from src.tasks.categories.request import (
@@ -187,3 +200,99 @@ class RequestController:
         """
         task = await cron_open_request_summary.kiq()
         return TaskEnqueuedResponse(task_id=task.task_id, message="task-enqueued")
+
+    @staticmethod
+    @router.get(
+        "/{request_id}/history/review/",
+        response_model=RequestReviewStatusHistoriesResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def read_review_status_histories(
+        request_id: str,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
+        current_user: CurrentUser = Depends(
+            require_role(Role.ADMINISTRATOR, Role.STAFF)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        """Page through review-status transitions for a request."""
+        if await RequestCRUD.read_request(request_id, db, current_user) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+        return await RequestReviewStatusHistoryCRUD.read_review_status_histories(
+            request_id, skip, limit, db
+        )
+
+    @staticmethod
+    @router.get(
+        "/{request_id}/history/resolution/",
+        response_model=RequestResolutionStatusHistoriesResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def read_resolution_status_histories(
+        request_id: str,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
+        current_user: CurrentUser = Depends(
+            require_role(Role.ADMINISTRATOR, Role.STAFF)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        """Page through resolution-status transitions for a request."""
+        if await RequestCRUD.read_request(request_id, db, current_user) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+        return (
+            await RequestResolutionStatusHistoryCRUD.read_resolution_status_histories(
+                request_id, skip, limit, db
+            )
+        )
+
+    @staticmethod
+    @router.get(
+        "/{request_id}/history/assignment/",
+        response_model=RequestDepartmentAssignmentHistoriesResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def read_department_assignment_histories(
+        request_id: str,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
+        current_user: CurrentUser = Depends(
+            require_role(Role.ADMINISTRATOR, Role.STAFF)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        """Page through department reassignments for a request."""
+        if await RequestCRUD.read_request(request_id, db, current_user) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+        return await RequestDepartmentAssignmentHistoryCRUD.read_department_assignment_histories(
+            request_id, skip, limit, db
+        )
+
+    @staticmethod
+    @router.get(
+        "/{request_id}/history/",
+        response_model=RequestCombinedHistoryResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def read_combined_history(
+        request_id: str,
+        current_user: CurrentUser = Depends(
+            require_role(Role.ADMINISTRATOR, Role.STAFF)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        """Fetch all history tracks for a request in one shot."""
+        if await RequestCRUD.read_request(request_id, db, current_user) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+        return RequestCombinedHistoryResponse(
+            review_status_histories=await RequestReviewStatusHistoryCRUD.read_all_by_request_id(
+                request_id, db
+            ),
+            resolution_status_histories=await RequestResolutionStatusHistoryCRUD.read_all_by_request_id(
+                request_id, db
+            ),
+            department_assignment_histories=await RequestDepartmentAssignmentHistoryCRUD.read_all_by_request_id(
+                request_id, db
+            ),
+        )
