@@ -57,3 +57,31 @@ if not JWT_SECRET_KEY:
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
+
+# Where uploaded request files (photos, videos, PDFs) are written on disk.
+# Kept as a bare directory name so file_path in the database never encodes
+# where it's stored -- moving to S3 later only means changing this base path.
+UPLOAD_DIR = os.getenv("UPLOAD_DIR", "uploads")
+
+# MIME types accepted for request file uploads, verified against the file's
+# actual content (not its extension or client-supplied Content-Type).
+# HEIC is intentionally excluded: browser preview support is inconsistent.
+ALLOWED_FILE_TYPES = [
+    mime.strip()
+    for mime in os.getenv(
+        "ALLOWED_FILE_TYPES",
+        "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,application/pdf",
+    ).split(",")
+    if mime.strip()
+]
+
+# Upload size ceiling in megabytes. Enforced before the body is fully read,
+# not after -- see RequestFileCRUD.
+MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "10"))
+
+# The hard cap the ASGI layer enforces before a body is read. Larger than
+# MAX_FILE_SIZE_MB because a multipart body carries boundaries, headers and
+# the other form fields on top of the file itself -- a file exactly at the
+# file limit must not be rejected for its envelope. The per-file limit is
+# still what decides whether an upload is accepted.
+MAX_REQUEST_BODY_BYTES = (MAX_FILE_SIZE_MB + 2) * 1024 * 1024

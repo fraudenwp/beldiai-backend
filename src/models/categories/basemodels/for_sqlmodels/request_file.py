@@ -7,3 +7,4 @@ class RequestFileResponse(ResponseBase):
     request_id: str
     file_type: str
     file_path: str
+    original_filename: str

@@ -15,6 +15,7 @@ class RequestFileBase(SQLModel):
     request_id: str
     file_type: str = Field(max_length=50)
     file_path: str = Field(max_length=500)
+    original_filename: str = Field(max_length=255)
 
 
 class RequestFile(RequestFileBase, TableBase, table=True):
@@ -29,6 +30,7 @@ class RequestFile(RequestFileBase, TableBase, table=True):
     )
     file_type: str = Field(max_length=50, nullable=False)
     file_path: str = Field(max_length=500, nullable=False)
+    original_filename: str = Field(max_length=255, nullable=False)
 
     request: "Request" = Relationship(
         back_populates="files",
@@ -37,7 +39,11 @@ class RequestFile(RequestFileBase, TableBase, table=True):
 
 
 class RequestFileCreate(RequestFileBase):
-    """Request body for attaching a file to a request."""
+    """Internal payload the crud layer builds after validating and saving the
+    file to disk. Not the HTTP request body -- the client sends a raw upload
+    (multipart), never file_path/file_type/original_filename directly, since
+    those are determined server-side from the file's real content.
+    """
 
 
 class RequestFileUpdate(SQLModel):
@@ -45,3 +51,4 @@ class RequestFileUpdate(SQLModel):
 
     file_type: Optional[str] = Field(default=None, max_length=50)
     file_path: Optional[str] = Field(default=None, max_length=500)
+    original_filename: Optional[str] = Field(default=None, max_length=255)

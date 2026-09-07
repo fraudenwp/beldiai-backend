@@ -24,9 +24,14 @@ from sqlmodel import SQLModel
 
 import src.models.categories.sqlmodels  # noqa: F401
 from src.constants.role import Role
+from src.crud.request import RequestCRUD
 from src.database import get_session
 from src.main import app
+from src.models.categories.basemodels.for_sqlmodels.request import RequestResponse
 from src.models.categories.sqlmodels.administrator import Administrator
+from src.models.categories.sqlmodels.department import Department
+from src.models.categories.sqlmodels.department_staff import DepartmentStaff
+from src.models.categories.sqlmodels.request import RequestCreate
 from src.utils.password import hash_password
 from src.utils.token import create_access_token
 
@@ -72,6 +77,22 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
         await transaction.rollback()
 
 
+@pytest_asyncio.fixture(autouse=True)
+def isolate_upload_dir(tmp_path, monkeypatch):
+    """Route uploads to a per-test tmp dir so the suite never writes into
+    the real uploads/ folder or leaves files behind.
+
+    `from src.constants.env import UPLOAD_DIR` binds an independent name in
+    every module that does it, so patching src.constants.env.UPLOAD_DIR
+    alone would miss all of them. Each importer -- the write path, the
+    download endpoints, and this test module's own on-disk assertions --
+    is patched individually.
+    """
+    monkeypatch.setattr("src.crud.request_file.UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr("src.controllers.request_file.UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr("test_request_file.UPLOAD_DIR", str(tmp_path), raising=False)
+
+
 @pytest_asyncio.fixture
 async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     """AsyncClient wired to the same session the test uses, so a request the
@@ -109,3 +130,69 @@ async def admin_client(
     token = create_access_token(administrator.id, Role.ADMINISTRATOR)
     client.headers["Authorization"] = f"Bearer {token}"
     yield client
+
+
+@pytest_asyncio.fixture
+async def department(db_session: AsyncSession) -> Department:
+    """A department for tests that need a request routed somewhere, or a
+    staff member scoped to it."""
+    dept = Department(name="Test Department", is_active=True)
+    db_session.add(dept)
+    await db_session.flush()
+    return dept
+
+
+@pytest_asyncio.fixture
+async def staff_client(
+    client: AsyncClient, db_session: AsyncSession, department: Department
+) -> AsyncGenerator[AsyncClient, None]:
+    """A client authenticated as a department staff member, scoped to
+    `department`.
+
+    Staff-only visibility (RequestCRUD._visibility_conditions) is keyed off
+    which department the caller's own DepartmentStaff row belongs to, so
+    tests that need "sees only their own department's rows" behavior use
+    this instead of admin_client.
+    """
+    staff = DepartmentStaff(
+        department_id=department.id,
+        first_name="Test",
+        last_name="Staff",
+        email="test-staff@example.com",
+        password_hash=hash_password("test-password-123"),
+    )
+    db_session.add(staff)
+    await db_session.flush()
+
+    token = create_access_token(staff.id, Role.STAFF)
+    client.headers["Authorization"] = f"Bearer {token}"
+    yield client
+
+
+@pytest_asyncio.fixture
+def valid_png_bytes() -> bytes:
+    """A minimal but real 1x1 PNG, valid enough for filetype.guess() to
+    recognize as image/png."""
+    import base64
+
+    return base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+        "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+
+
+@pytest_asyncio.fixture
+async def guest_request(db_session: AsyncSession) -> RequestResponse:
+    """A request filed by a guest (no account), for tests that attach files
+    to it through the tracking-code flow.
+
+    guest_name plus description is the minimum RequestCreate accepts without
+    a user_id -- create_request rejects a guest row that has neither
+    guest_name nor guest_email to reach them at.
+    """
+    request_in = RequestCreate(
+        guest_name="Test Guest",
+        guest_email="test-guest@example.com",
+        description="A guest-filed request, for file-upload tests.",
+    )
+    return await RequestCRUD.create_request(request_in, db_session)
