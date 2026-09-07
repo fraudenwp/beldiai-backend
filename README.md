@@ -72,7 +72,7 @@ docker compose -f docker-compose.dev.yml up --build -d
 docker compose -f docker-compose.dev.yml up -d
 
 # Follow logs
-docker compose -f docker-compose.dev.yml logs -f backend
+docker compose -f docker-compose.dev.yml logs -f web
 
 # Stop (pgdata volume is preserved)
 docker compose -f docker-compose.dev.yml down
@@ -211,9 +211,9 @@ Notes:
 
 - The API stays unreachable (connection refused on :8000) until you attach — this is intentional.
 - **Hot reload is off while debugging.** `uvicorn --reload` runs the app in a child process that inherits `--wait-for-client`, so the child waits for a debugger client that never arrives and the API never starts serving. The symptom is an attach that hangs on "loading" forever. Restart the container to pick up code changes.
-- debugpy accepts a single client. If an attach fails or is cancelled, restart the container before trying again: `docker compose -f docker-compose.dev.yml restart backend`.
+- debugpy accepts a single client. If an attach fails or is cancelled, restart the container before trying again: `docker compose -f docker-compose.dev.yml restart web`.
 - To run with hot reload and no debugger, override the command:
-  `docker compose -f docker-compose.dev.yml run --rm --service-ports backend uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload`
+  `docker compose -f docker-compose.dev.yml run --rm --service-ports web uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload`
 
 ## Production
 
@@ -239,26 +239,26 @@ import line.
 
 ```bash
 # Generate a new migration from model changes
-docker compose -f docker-compose.dev.yml exec backend alembic revision --autogenerate -m "add petition table"
+docker compose -f docker-compose.dev.yml exec web alembic revision --autogenerate -m "add petition table"
 
 # Apply migrations (upgrade to latest)
-docker compose -f docker-compose.dev.yml exec backend alembic upgrade head
+docker compose -f docker-compose.dev.yml exec web alembic upgrade head
 
 # Roll back one revision
-docker compose -f docker-compose.dev.yml exec backend alembic downgrade -1
+docker compose -f docker-compose.dev.yml exec web alembic downgrade -1
 
 # Roll back everything (empty schema)
-docker compose -f docker-compose.dev.yml exec backend alembic downgrade base
+docker compose -f docker-compose.dev.yml exec web alembic downgrade base
 
 # Show current revision and history
-docker compose -f docker-compose.dev.yml exec backend alembic current
-docker compose -f docker-compose.dev.yml exec backend alembic history
+docker compose -f docker-compose.dev.yml exec web alembic current
+docker compose -f docker-compose.dev.yml exec web alembic history
 
 # Fail if the models have drifted from the migrations
-docker compose -f docker-compose.dev.yml exec backend alembic check
+docker compose -f docker-compose.dev.yml exec web alembic check
 ```
 
-If the stack is not running, use `run --rm backend` instead of `exec backend`
+If the stack is not running, use `run --rm web` instead of `exec web`
 for one-off commands.
 
 Generated migration files land in `migrations/versions/` (visible on the host
@@ -301,7 +301,7 @@ ruff check --fix migrations/versions && ruff format migrations/versions
 Applying migrations in production:
 
 ```bash
-docker compose exec backend alembic upgrade head
+docker compose exec web alembic upgrade head
 ```
 
 ## Dependency Management (pip-tools)
