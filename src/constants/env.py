@@ -26,6 +26,11 @@ REDIS_AUTH_DENYLIST_URL = f"{REDIS_URL}/4"
 # Set by docker compose per service: web | worker | scheduler
 COMMAND = os.getenv("COMMAND", "web")
 
+# Municipality name shown in a generated petition's salutation
+# ("{BELEDIYE_ADI} BAŞKANLIĞINA"). Not hardcoded: this backend serves
+# whichever municipality deploys it.
+BELEDIYE_ADI = os.getenv("BELEDIYE_ADI", "Örnek Belediyesi")
+
 # Browser origins allowed to call this API. Comma-separated, because a
 # deployment usually has more than one (apex + www, or staging + preview).
 # The dev default matches `next dev`; production must set the real origins.
