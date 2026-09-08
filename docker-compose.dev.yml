@@ -26,6 +26,14 @@ x-app-volumes: &app-volumes
   # Mount tests so pytest runs against the host's test files without a
   # rebuild -- read-only shared source, safe for worker/scheduler too.
   - ./tests:/app/tests
+  # One-off scripts (create_administrator.py, split_labeled_requests.py) are
+  # run with `python -m scripts.<name>` inside this container; they are not
+  # baked into the image, so without this mount that command finds no
+  # scripts package at all.
+  - ./scripts:/app/scripts
+  # Datasets scripts/ operates on (e.g. the labeled request dataset split by
+  # split_labeled_requests.py).
+  - ./data:/app/data
   # pytest.ini isn't copied into the image (only alembic.ini and the
   # src/migrations trees are); without it pytest finds no `pythonpath = .`
   # and `import src...` fails inside tests/conftest.py.
@@ -52,6 +60,8 @@ services:
       - ./src:/app/src
       - ./migrations:/app/migrations
       - ./tests:/app/tests
+      - ./scripts:/app/scripts
+      - ./data:/app/data
       - ./pytest.ini:/app/pytest.ini
       - ./ruff.toml:/app/ruff.toml
       - ./uploads:/app/uploads
