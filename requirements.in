@@ -19,3 +19,6 @@ argon2-cffi
 # Sniffs an uploaded file's real MIME type from its content, for request-file
 # upload validation -- never trusts the client-supplied Content-Type.
 filetype
+# TF-IDF + Logistic Regression baseline in src/services/tfidf_classifier.py
+# (issue #20 classifier comparison)
+scikit-learn
