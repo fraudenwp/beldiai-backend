@@ -21,6 +21,7 @@ than raising and interrupting whatever pipeline is calling this.
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
@@ -73,6 +74,19 @@ def _strip_code_fence(text: str) -> str:
     return match.group(1) if match else text.strip()
 
 
+@dataclass(frozen=True)
+class LLMUsage:
+    """Token spend LLMClassifier has actually incurred so far, accumulated as
+    a side effect of predict()/predict_all() and read back afterwards via
+    usage_summary() -- e.g. for scripts/compare_classifiers.py to report
+    average tokens per request and an estimated dollar cost.
+    """
+
+    request_count: int
+    input_tokens: int
+    output_tokens: int
+
+
 class LLMClassifier:
     """Predicts a request's category via the Claude API.
 
@@ -101,12 +115,27 @@ class LLMClassifier:
         self._confidence_threshold = confidence_threshold
         self._categories = categories if categories is not None else _load_categories()
         self._system_prompt = _build_system_prompt(self._categories)
+        self._request_count = 0
+        self._input_tokens = 0
+        self._output_tokens = 0
 
     def predict(self, text: str) -> Optional[str]:
         return self.predict_all([text])[0]
 
     def predict_all(self, texts: List[str]) -> List[Optional[str]]:
         return [self._predict_one(text) for text in texts]
+
+    def usage_summary(self) -> LLMUsage:
+        """Token spend across every predict()/predict_all() call so far --
+        counted for every request that got a response, including ones that
+        went on to abstain (a malformed or low-confidence reply is still a
+        billed request).
+        """
+        return LLMUsage(
+            request_count=self._request_count,
+            input_tokens=self._input_tokens,
+            output_tokens=self._output_tokens,
+        )
 
     def _predict_one(self, text: str) -> Optional[str]:
         try:
@@ -118,6 +147,8 @@ class LLMClassifier:
             )
         except anthropic.APIError:
             return None
+
+        self._record_usage(response)
 
         raw_text = _response_text(response)
         if raw_text is None:
@@ -133,3 +164,16 @@ class LLMClassifier:
         if category not in self._categories or confidence < self._confidence_threshold:
             return None
         return category
+
+    def _record_usage(self, response: "anthropic.types.Message") -> None:
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            return
+        try:
+            input_tokens = usage.input_tokens
+            output_tokens = usage.output_tokens
+        except AttributeError:
+            return
+        self._input_tokens += input_tokens
+        self._output_tokens += output_tokens
+        self._request_count += 1

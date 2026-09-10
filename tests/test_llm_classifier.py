@@ -24,9 +24,16 @@ class _FakeTextBlock:
     text: str
 
 
+@dataclass
+class _FakeUsage:
+    input_tokens: int
+    output_tokens: int
+
+
 class _FakeMessage:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, usage: Optional[_FakeUsage] = None) -> None:
         self.content: List[_FakeTextBlock] = [_FakeTextBlock(type="text", text=text)]
+        self.usage = usage if usage is not None else _FakeUsage(0, 0)
 
 
 class _FakeMessages:
@@ -50,11 +57,13 @@ class _FakeClient:
 
 
 def _json_response(
-    category: str, confidence: float
+    category: str,
+    confidence: float,
+    usage: Optional[_FakeUsage] = None,
 ) -> Callable[[Dict[str, Any]], _FakeMessage]:
     def respond(_kwargs: Dict[str, Any]) -> _FakeMessage:
         return _FakeMessage(
-            json.dumps({"category": category, "confidence": confidence})
+            json.dumps({"category": category, "confidence": confidence}), usage=usage
         )
 
     return respond
@@ -230,6 +239,85 @@ def test_env_model_override_is_picked_up(monkeypatch):
 
     [call] = classifier._client.messages.calls
     assert call["model"] == "claude-sonnet-5"
+
+
+def test_usage_summary_is_zero_before_any_predict():
+    classifier = _classifier(_json_response("Temizlik", 0.9))
+
+    usage = classifier.usage_summary()
+
+    assert usage.request_count == 0
+    assert usage.input_tokens == 0
+    assert usage.output_tokens == 0
+
+
+def test_usage_summary_accumulates_across_predict_all_calls():
+    responses = iter(
+        [
+            _FakeMessage(
+                json.dumps({"category": "Altyapı", "confidence": 0.9}),
+                usage=_FakeUsage(input_tokens=120, output_tokens=15),
+            ),
+            _FakeMessage(
+                json.dumps({"category": "Temizlik", "confidence": 0.9}),
+                usage=_FakeUsage(input_tokens=130, output_tokens=20),
+            ),
+        ]
+    )
+    classifier = _classifier(lambda _kwargs: next(responses))
+
+    classifier.predict_all(["Yol çukuru var.", "Çöpler toplanmıyor."])
+
+    usage = classifier.usage_summary()
+    assert usage.request_count == 2
+    assert usage.input_tokens == 250
+    assert usage.output_tokens == 35
+
+
+def test_usage_summary_counts_a_billed_request_even_when_it_abstains():
+    # An abstain (low confidence, bad JSON, ...) still means the API call
+    # happened and was billed -- usage tracking must not skip it.
+    classifier = _classifier(
+        _json_response(
+            "Altyapı", 0.1, usage=_FakeUsage(input_tokens=100, output_tokens=10)
+        )
+    )
+
+    prediction = classifier.predict("Belirsiz bir talep.")
+
+    assert prediction is None
+    usage = classifier.usage_summary()
+    assert usage.request_count == 1
+    assert usage.input_tokens == 100
+    assert usage.output_tokens == 10
+
+
+def test_usage_summary_does_not_count_a_failed_api_call():
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    classifier = _classifier(_raising(anthropic.APIConnectionError(request=request)))
+
+    classifier.predict("Herhangi bir talep.")
+
+    usage = classifier.usage_summary()
+    assert usage.request_count == 0
+    assert usage.input_tokens == 0
+    assert usage.output_tokens == 0
+
+
+def _message_without_usage_attribute(_kwargs: Dict[str, Any]) -> _FakeMessage:
+    # Defensive: a response object missing .usage entirely (unlike the real
+    # SDK, which always sets it) must not make predict() raise -- usage
+    # tracking is a side effect, never allowed to break it.
+    message = _FakeMessage(json.dumps({"category": "Altyapı", "confidence": 0.9}))
+    del message.usage
+    return message
+
+
+def test_usage_summary_ignores_response_with_no_usage_attribute():
+    classifier = _classifier(_message_without_usage_attribute)
+
+    assert classifier.predict("Yol çukuru var.") == "Altyapı"
+    assert classifier.usage_summary().request_count == 0
 
 
 @pytest.mark.skip(
