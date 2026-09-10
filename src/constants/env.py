@@ -91,6 +91,7 @@ MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "10"))
 # still what decides whether an upload is accepted.
 MAX_REQUEST_BODY_BYTES = (MAX_FILE_SIZE_MB + 2) * 1024 * 1024
 
+
 # SMTP server settings for citizen notifications (Mailpit in development, real SMTP in production)
 SMTP_HOST = os.getenv(
     "SMTP_HOST", "mailpit" if ENVIRONMENT == "development" else "localhost"
@@ -102,3 +103,10 @@ SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", "noreply@beldi.ai")
 SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME", "BeldiAI")
 SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "false").lower() in ("true", "1", "yes")
 SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", "false").lower() in ("true", "1", "yes")
+
+# Model LLMClassifier (src/services/llm_classifier.py, issue #20 LLM
+# classification option) calls. Defaults to Haiku -- the cheapest current
+# Claude model -- so that using a pricier model is always a deliberate env
+# change, never an accident. ANTHROPIC_API_KEY itself is not read here:
+# anthropic.Anthropic() resolves it from the environment on its own.
+ANTHROPIC_CLASSIFIER_MODEL = os.getenv("ANTHROPIC_CLASSIFIER_MODEL", "claude-haiku-4-5")

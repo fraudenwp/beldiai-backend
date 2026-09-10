@@ -24,8 +24,12 @@ and evaluation: "-" isn't one of data/categories.json's seven categories,
 and spam detection is a separate concern this comparison doesn't address.
 
 This script only measures; it does not decide which classifier (if either)
-goes to production, and does not touch the separately budget-gated
-LLM-based approach.
+goes to production.
+
+LLMClassifier (src/services/llm_classifier.py) is scored alongside RuleBased
+and TFIDF only when --include-llm is passed: every prediction it makes is a
+real, billed Anthropic API call, so unlike the two free classifiers it is
+never exercised by a plain `python -m scripts.compare_classifiers` run.
 """
 
 import argparse
@@ -35,6 +39,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from scripts.split_labeled_requests import stratified_split
+from src.services.llm_classifier import LLMClassifier
 from src.services.request_classification import (
     ClassMetrics,
     RequestClassificationEvaluator,
@@ -45,6 +50,7 @@ from src.services.tfidf_classifier import TfidfClassifier
 _DEFAULT_TRAIN = Path("data/labeled_requests_train.csv")
 _DEFAULT_TEST = Path("data/labeled_requests_test.csv")
 _DEFAULT_TFIDF_CONFIDENCE_THRESHOLD = 0.5
+_DEFAULT_LLM_CONFIDENCE_THRESHOLD = 0.7
 
 # Candidates for TfidfClassifier's C, picked by _select_tfidf_c on a
 # validation split -- see the module docstring.
@@ -175,6 +181,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         type=float,
         default=_DEFAULT_TFIDF_CONFIDENCE_THRESHOLD,
     )
+    parser.add_argument(
+        "--include-llm",
+        action="store_true",
+        help=(
+            "Also score LLMClassifier on the test set. Makes one real, "
+            "billed Anthropic API call per test example -- run deliberately, "
+            "not from CI or a loop."
+        ),
+    )
+    parser.add_argument(
+        "--llm-confidence-threshold",
+        type=float,
+        default=_DEFAULT_LLM_CONFIDENCE_THRESHOLD,
+    )
     args = parser.parse_args(argv)
 
     train_texts, train_categories = _load_labeled_rows(args.train)
@@ -206,6 +226,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             RequestClassificationEvaluator.abstention_rate(tfidf_predictions),
         ),
     ]
+
+    if args.include_llm:
+        llm_predictions = LLMClassifier(
+            confidence_threshold=args.llm_confidence_threshold
+        ).predict_all(test_texts)
+        results.append(
+            (
+                "LLM",
+                RequestClassificationEvaluator.evaluate(
+                    test_categories, llm_predictions
+                ),
+                RequestClassificationEvaluator.abstention_rate(llm_predictions),
+            )
+        )
 
     categories = sorted(set(test_categories))
     supports = Counter(test_categories)
