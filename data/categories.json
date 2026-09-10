@@ -1,0 +1,140 @@
+{
+  "Altyapı": {
+    "sub_categories": [
+      {
+        "name": "Yol çukuru",
+        "responsible_department": "Fen İşleri Müdürlüğü",
+        "default_priority": 4
+      },
+      {
+        "name": "Kaldırım kırığı",
+        "responsible_department": "Fen İşleri Müdürlüğü",
+        "default_priority": 4
+      },
+      {
+        "name": "Asfalt bozulması",
+        "responsible_department": "Fen İşleri Müdürlüğü",
+        "default_priority": 3
+      },
+      {
+        "name": "Rögar kapağı arızası",
+        "responsible_department": "Fen İşleri Müdürlüğü",
+        "default_priority": 5
+      }
+    ]
+  },
+  "Temizlik": {
+    "sub_categories": [
+      {
+        "name": "Çöp alınmıyor",
+        "responsible_department": "Temizlik İşleri Müdürlüğü",
+        "default_priority": 3
+      },
+      {
+        "name": "Konteyner dolu",
+        "responsible_department": "Temizlik İşleri Müdürlüğü",
+        "default_priority": 2
+      },
+      {
+        "name": "Çevre kirliliği",
+        "responsible_department": "Temizlik İşleri Müdürlüğü",
+        "default_priority": 3
+      }
+    ]
+  },
+  "Park ve Bahçeler": {
+    "sub_categories": [
+      {
+        "name": "Kırık oyun grubu",
+        "responsible_department": "Park ve Bahçeler Müdürlüğü",
+        "default_priority": 2
+      },
+      {
+        "name": "Kurumuş ağaç",
+        "responsible_department": "Park ve Bahçeler Müdürlüğü",
+        "default_priority": 2
+      },
+      {
+        "name": "Bakımı yapılmayan park",
+        "responsible_department": "Park ve Bahçeler Müdürlüğü",
+        "default_priority": 2
+      }
+    ]
+  },
+  "Zabıta": {
+    "sub_categories": [
+      {
+        "name": "Seyyar satıcı",
+        "responsible_department": "Zabıta Müdürlüğü",
+        "default_priority": 2
+      },
+      {
+        "name": "Kaldırım işgali",
+        "responsible_department": "Zabıta Müdürlüğü",
+        "default_priority": 3
+      },
+      {
+        "name": "Gürültü şikayeti",
+        "responsible_department": "Zabıta Müdürlüğü",
+        "default_priority": 3
+      }
+    ]
+  },
+  "Ulaşım": {
+    "sub_categories": [
+      {
+        "name": "Trafik lambası arızası",
+        "responsible_department": "Ulaşım Dairesi",
+        "default_priority": 4
+      },
+      {
+        "name": "Hasarlı durak",
+        "responsible_department": "Ulaşım Dairesi",
+        "default_priority": 2
+      },
+      {
+        "name": "Yol çizgileri silinmiş",
+        "responsible_department": "Ulaşım Dairesi",
+        "default_priority": 2
+      }
+    ]
+  },
+  "Su ve Kanalizasyon": {
+    "sub_categories": [
+      {
+        "name": "Su kesintisi",
+        "responsible_department": "İSKİ / ASKİ / İZSU",
+        "default_priority": 4
+      },
+      {
+        "name": "Boru patlağı",
+        "responsible_department": "İSKİ / ASKİ / İZSU",
+        "default_priority": 5
+      },
+      {
+        "name": "Kanalizasyon taşması",
+        "responsible_department": "İSKİ / ASKİ / İZSU",
+        "default_priority": 5
+      }
+    ]
+  },
+  "Sokak Hayvanları": {
+    "sub_categories": [
+      {
+        "name": "Yaralı hayvan",
+        "responsible_department": "Veteriner İşleri",
+        "default_priority": 4
+      },
+      {
+        "name": "Saldırgan köpek",
+        "responsible_department": "Veteriner İşleri",
+        "default_priority": 5
+      },
+      {
+        "name": "Ölü hayvan bildirimi",
+        "responsible_department": "Veteriner İşleri",
+        "default_priority": 3
+      }
+    ]
+  }
+}

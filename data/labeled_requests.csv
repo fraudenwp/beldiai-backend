@@ -1,0 +1,134 @@
+text,category,sub_category,department,urgency,is_spam
+"Sokağımızdaki lamba 2 haftadır yanmıyor, akşam çok karanlık oluyor.",Ulaşım,Trafik lambası arızası,Ulaşım Dairesi,3,0
+Mahalledeki çöp konteyneri günlerdir boşaltılmıyor.,Temizlik,Çöp alınmıyor,Temizlik İşleri Müdürlüğü,3,0
+"Sokakta büyük bir yol çukuru oluştu, araçlar zarar görüyor.",Altyapı,Yol çukuru,Fen İşleri Müdürlüğü,5,0
+"Parktaki salıncak kırılmış, çocuklar için tehlikeli.",Park ve Bahçeler,Kırık oyun grubu,Park ve Bahçeler Müdürlüğü,4,0
+Yaralı bir kedi iki gündür sokakta bekliyor.,Sokak Hayvanları,Yaralı hayvan,Veteriner İşleri,4,0
+"Rögar kapağı çökmüş, biri içine düşebilir.",Altyapı,Rögar kapağı arızası,Fen İşleri Müdürlüğü,5,0
+"Kaldırım tamamen kırılmış, yürümek çok zor.",Altyapı,Kaldırım kırığı,Fen İşleri Müdürlüğü,4,0
+"Duraktaki camlar kırılmış, oturacak yer kalmamış.",Ulaşım,Hasarlı durak,Ulaşım Dairesi,2,0
+Sokak köpekleri gece sürekli saldırıyor.,Sokak Hayvanları,Saldırgan köpek,Veteriner İşleri,5,0
+Parktaki ağaçlar uzun zamandır sulanmıyor.,Park ve Bahçeler,Kurumuş ağaç,Park ve Bahçeler Müdürlüğü,2,0
+"Asfalt tamamen bozulmus, her gun araclarimiz zarar goruyor.",Altyapı,Asfalt bozulması,Fen İşleri Müdürlüğü,4,0
+Cop konteynerinin etrafi haftalardir temizlenmiyor.,Temizlik,Çevre kirliliği,Temizlik İşleri Müdürlüğü,3,0
+Sokak lambasi yanmadigi icin gece yurumeye korkuyoruz.,Ulaşım,Trafik lambası arızası,Ulaşım Dairesi,3,0
+Parkta oturdugumuz banklar kirilmis durumda.,Park ve Bahçeler,Bakımı yapılmayan park,Park ve Bahçeler Müdürlüğü,2,0
+Kaldirima arac park edildigi icin yuruyemiyoruz.,Zabıta,Kaldırım işgali,Zabıta Müdürlüğü,3,0
+"Kanalizasyon tasiyor, kotu koku butun sokagi sardi.",Su ve Kanalizasyon,Kanalizasyon taşması,İSKİ / ASKİ / İZSU,5,0
+Boru patlagi nedeniyle yol su icinde kaldi.,Su ve Kanalizasyon,Boru patlağı,İSKİ / ASKİ / İZSU,5,0
+Yarali guvercin kaldirimda bekliyor.,Sokak Hayvanları,Yaralı hayvan,Veteriner İşleri,3,0
+Gurultu yapan isletme gece 2'ye kadar muzik aciyor.,Zabıta,Gürültü şikayeti,Zabıta Müdürlüğü,3,0
+Oyun parkindaki kaydirak kirilmis.,Park ve Bahçeler,Kırık oyun grubu,Park ve Bahçeler Müdürlüğü,3,0
+Yol cizgileri tamamen silinmis.,Ulaşım,Yol çizgileri silinmiş,Ulaşım Dairesi,2,0
+Kaldirim taslari yerinden cikmis.,Altyapı,Kaldırım kırığı,Fen İşleri Müdürlüğü,3,0
+"Copler gunlerdir alinmiyor, etrafi sinek basti.",Temizlik,Çöp alınmıyor,Temizlik İşleri Müdürlüğü,4,0
+Kurumus agac dusmek uzere.,Park ve Bahçeler,Kurumuş ağaç,Park ve Bahçeler Müdürlüğü,4,0
+Sokak kopegi yarali halde geziyor.,Sokak Hayvanları,Yaralı hayvan,Veteriner İşleri,4,0
+Rogar kapagi yerinden cikmis.,Altyapı,Rögar kapağı arızası,Fen İşleri Müdürlüğü,5,0
+Durakta oturma yerleri kirik.,Ulaşım,Hasarlı durak,Ulaşım Dairesi,2,0
+Su kesintisi sabahtan beri devam ediyor.,Su ve Kanalizasyon,Su kesintisi,İSKİ / ASKİ / İZSU,4,0
+Seyyar satici kaldirimi tamamen kapatmis.,Zabıta,Seyyar satıcı,Zabıta Müdürlüğü,2,0
+Parkin cimleri aylardir bicilmiyor.,Park ve Bahçeler,Bakımı yapılmayan park,Park ve Bahçeler Müdürlüğü,2,0
+asdasdasd,-,-,-,1,1
+belediye uyuyorrrrr,-,-,-,1,1
+aaa,-,-,-,1,1
+Reklam vermek istiyorum bana ulasin.,-,-,-,1,1
+sdfghjkl,-,-,-,1,1
+"Mahalledeki kaldirimin yarisi cokmus, yurumek tehlikeli.",Altyapı,Kaldırım kırığı,Fen İşleri Müdürlüğü,4,0
+Yolun ortasinda buyuk bir cukur olusmus.,Altyapı,Yol çukuru,Fen İşleri Müdürlüğü,5,0
+Asfalt calismasindan sonra yol duzeltilmemis.,Altyapı,Asfalt bozulması,Fen İşleri Müdürlüğü,3,0
+Rogar kapagindan surekli kotu koku geliyor.,Altyapı,Rögar kapağı arızası,Fen İşleri Müdürlüğü,4,0
+"Cop konteyneri tasiyor, copler yere saciliyor.",Temizlik,Konteyner dolu,Temizlik İşleri Müdürlüğü,3,0
+Mahallede 3 gundur cop toplanmiyor.,Temizlik,Çöp alınmıyor,Temizlik İşleri Müdürlüğü,4,0
+Bos arsaya surekli cop dokuluyor.,Temizlik,Çevre kirliliği,Temizlik İşleri Müdürlüğü,3,0
+Parktaki banklar boyanmis ve kirik durumda.,Park ve Bahçeler,Bakımı yapılmayan park,Park ve Bahçeler Müdürlüğü,2,0
+Cocuk oyun alanindaki salincak kopmus.,Park ve Bahçeler,Kırık oyun grubu,Park ve Bahçeler Müdürlüğü,4,0
+Agac dallari elektrik kablolarina degiyor.,Park ve Bahçeler,Kurumuş ağaç,Park ve Bahçeler Müdürlüğü,4,0
+Trafik lambasi surekli sari yanip sonuyor.,Ulaşım,Trafik lambası arızası,Ulaşım Dairesi,4,0
+Otobus duraginin camlari kirilmis.,Ulaşım,Hasarlı durak,Ulaşım Dairesi,2,0
+Seyyar saticilar yolu tamamen kapatmis.,Zabıta,Seyyar satıcı,Zabıta Müdürlüğü,2,0
+Kafe gece gec saate kadar cok yuksek ses aciyor.,Zabıta,Gürültü şikayeti,Zabıta Müdürlüğü,3,0
+Kaldirim tamamen masa ve sandalyelerle kapatilmis.,Zabıta,Kaldırım işgali,Zabıta Müdürlüğü,3,0
+"Su borusu patlamis, sokak gol oldu.",Su ve Kanalizasyon,Boru patlağı,İSKİ / ASKİ / İZSU,5,0
+Kanalizasyon kapagindan su taskini oluyor.,Su ve Kanalizasyon,Kanalizasyon taşması,İSKİ / ASKİ / İZSU,5,0
+Sabah 8'den beri sular kesik.,Su ve Kanalizasyon,Su kesintisi,İSKİ / ASKİ / İZSU,4,0
+Yarali kopek yol kenarinda yatiyor.,Sokak Hayvanları,Yaralı hayvan,Veteriner İşleri,4,0
+Mahallede saldirgan kopek surusu var.,Sokak Hayvanları,Saldırgan köpek,Veteriner İşleri,5,0
+belediye nerde ya,-,-,-,1,1
+........,-,-,-,1,1
+asdfasdfasdf,-,-,-,1,1
+abi biri baksin artik,-,-,-,1,1
+123456,-,-,-,1,1
+Sokagin girisindeki kaldirim tamamen kirilmis.,Altyapı,Kaldırım kırığı,Fen İşleri Müdürlüğü,4,0
+Yolda olusan cukur motosikletim icin tehlike olusturuyor.,Altyapı,Yol çukuru,Fen İşleri Müdürlüğü,5,0
+Yeni yapilan asfalt bir ay gecmeden bozuldu.,Altyapı,Asfalt bozulması,Fen İşleri Müdürlüğü,3,0
+"Rogar kapagi sallaniyor, araclar gecerken ses yapiyor.",Altyapı,Rögar kapağı arızası,Fen İşleri Müdürlüğü,3,0
+Cop konteynerinden kotu kokular geliyor.,Temizlik,Konteyner dolu,Temizlik İşleri Müdürlüğü,3,0
+"Copler haftalardir alinmiyor, mahalle pislik icinde.",Temizlik,Çöp alınmıyor,Temizlik İşleri Müdürlüğü,4,0
+Yol kenarina insaat atiklari birakilmis.,Temizlik,Çevre kirliliği,Temizlik İşleri Müdürlüğü,3,0
+Parktaki spor aletlerinin cogu kirik.,Park ve Bahçeler,Bakımı yapılmayan park,Park ve Bahçeler Müdürlüğü,2,0
+Cocuk parkindaki tahterevalli kullanilamayacak durumda.,Park ve Bahçeler,Kırık oyun grubu,Park ve Bahçeler Müdürlüğü,3,0
+Agac dallari kaldirimi kapatmis.,Park ve Bahçeler,Kurumuş ağaç,Park ve Bahçeler Müdürlüğü,2,0
+Kavsaktaki trafik lambasi calismiyor.,Ulaşım,Trafik lambası arızası,Ulaşım Dairesi,5,0
+Duragin tabelasi yerinden cikmis.,Ulaşım,Hasarlı durak,Ulaşım Dairesi,2,0
+Pazarcilar tum kaldirimi kapatmis.,Zabıta,Kaldırım işgali,Zabıta Müdürlüğü,3,0
+Gece yarisi yuksek sesli muzik aciliyor.,Zabıta,Gürültü şikayeti,Zabıta Müdürlüğü,3,0
+Kacak seyyar saticilar cogaldi.,Zabıta,Seyyar satıcı,Zabıta Müdürlüğü,2,0
+Mahallede sular cok dusuk akiyor.,Su ve Kanalizasyon,Su kesintisi,İSKİ / ASKİ / İZSU,3,0
+Boru patlagi nedeniyle bina girisini su basti.,Su ve Kanalizasyon,Boru patlağı,İSKİ / ASKİ / İZSU,5,0
+Kanalizasyon kapagindan pis su taskini var.,Su ve Kanalizasyon,Kanalizasyon taşması,İSKİ / ASKİ / İZSU,5,0
+Yarali marti kaldirimda ucamiyor.,Sokak Hayvanları,Yaralı hayvan,Veteriner İşleri,3,0
+Sokak kopekleri cocuklara saldiriyor.,Sokak Hayvanları,Saldırgan köpek,Veteriner İşleri,5,0
+belediye bi ise yara,-,-,-,1,1
+qwerty,-,-,-,1,1
+.....,-,-,-,1,1
+bedava iphone kazandin,-,-,-,1,1
+booooo,-,-,-,1,1
+Mahallede kaldirim taslari tamamen yerinden oynamis.,Altyapı,Kaldırım kırığı,Fen İşleri Müdürlüğü,4,0
+Yolun ortasindaki cukur her gecen gun buyuyor.,Altyapı,Yol çukuru,Fen İşleri Müdürlüğü,5,0
+Asfalt calismasi yarim birakilmis.,Altyapı,Asfalt bozulması,Fen İşleri Müdürlüğü,3,0
+Rogar kapagi kirik oldugu icin araclar zarar goruyor.,Altyapı,Rögar kapağı arızası,Fen İşleri Müdürlüğü,5,0
+Cop konteyneri tamamen dolu ve tasiyor.,Temizlik,Konteyner dolu,Temizlik İşleri Müdürlüğü,3,0
+Copler iki gundur alinmiyor.,Temizlik,Çöp alınmıyor,Temizlik İşleri Müdürlüğü,3,0
+Mahallede coplerden dolayi agir koku var.,Temizlik,Çevre kirliliği,Temizlik İşleri Müdürlüğü,3,0
+Parktaki banklar kullanilamayacak kadar eski.,Park ve Bahçeler,Bakımı yapılmayan park,Park ve Bahçeler Müdürlüğü,2,0
+Cocuk oyun parkindaki salincak zinciri kopmus.,Park ve Bahçeler,Kırık oyun grubu,Park ve Bahçeler Müdürlüğü,4,0
+Parktaki agac kurumus ve devrilmek uzere.,Park ve Bahçeler,Kurumuş ağaç,Park ve Bahçeler Müdürlüğü,4,0
+Trafik lambasi surekli yesilde kaliyor.,Ulaşım,Trafik lambası arızası,Ulaşım Dairesi,4,0
+Duragin catisi ucmus.,Ulaşım,Hasarlı durak,Ulaşım Dairesi,3,0
+Kaldirim isgalinden dolayi bebek arabasi gecemiyor.,Zabıta,Kaldırım işgali,Zabıta Müdürlüğü,3,0
+Isletme gece yarisina kadar yuksek sesle muzik caliyor.,Zabıta,Gürültü şikayeti,Zabıta Müdürlüğü,3,0
+Izinsiz seyyar saticilar caddeyi kapatiyor.,Zabıta,Seyyar satıcı,Zabıta Müdürlüğü,2,0
+Su borusu patladigi icin yol kapandi.,Su ve Kanalizasyon,Boru patlağı,İSKİ / ASKİ / İZSU,5,0
+Kanalizasyondan tasan sular sokaga yayiliyor.,Su ve Kanalizasyon,Kanalizasyon taşması,İSKİ / ASKİ / İZSU,5,0
+Sabah uyandigimizdan beri sular akmiyor.,Su ve Kanalizasyon,Su kesintisi,İSKİ / ASKİ / İZSU,4,0
+Yarali yavru kedi parkta bekliyor.,Sokak Hayvanları,Yaralı hayvan,Veteriner İşleri,4,0
+Mahalledeki kopekler cocuklari kovaliyor.,Sokak Hayvanları,Saldırgan köpek,Veteriner İşleri,5,0
+belediye nerdesin,-,-,-,1,1
+hjkhjk,-,-,-,1,1
+...........,-,-,-,1,1
+TikTok takip edin,-,-,-,1,1
+abi cevap verin ya,-,-,-,1,1
+Yol kenarindaki kaldirim tamamen kullanilamaz hale gelmis.,Altyapı,Kaldırım kırığı,Fen İşleri Müdürlüğü,4,0
+Mahalle girisindeki asfalt cokmus.,Altyapı,Asfalt bozulması,Fen İşleri Müdürlüğü,4,0
+Yol cukuru yuzunden aracimin lastigi patladi.,Altyapı,Yol çukuru,Fen İşleri Müdürlüğü,5,0
+"Rogar kapagi eksik, yayalar icin tehlike olusturuyor.",Altyapı,Rögar kapağı arızası,Fen İşleri Müdürlüğü,5,0
+Cop konteynerleri haftalardir yikanmiyor.,Temizlik,Konteyner dolu,Temizlik İşleri Müdürlüğü,2,0
+Mahallede cop kokusundan durulmuyor.,Temizlik,Çevre kirliliği,Temizlik İşleri Müdürlüğü,3,0
+Copler zamaninda alinmadigi icin etraf cop dolu.,Temizlik,Çöp alınmıyor,Temizlik İşleri Müdürlüğü,3,0
+Parktaki aydinlatmalar calismiyor.,Park ve Bahçeler,Bakımı yapılmayan park,Park ve Bahçeler Müdürlüğü,3,0
+Cocuk parkindaki zipline kopmus.,Park ve Bahçeler,Kırık oyun grubu,Park ve Bahçeler Müdürlüğü,4,0
+"Agac dallari yola sarkmis, araclar gecemiyor.",Park ve Bahçeler,Kurumuş ağaç,Park ve Bahçeler Müdürlüğü,3,0
+Kavsaktaki trafik lambalari tamamen kapanmis.,Ulaşım,Trafik lambası arızası,Ulaşım Dairesi,5,0
+Duragin oturma banklari yerinden sokulmus.,Ulaşım,Hasarlı durak,Ulaşım Dairesi,2,0
+Kaldirim isgali nedeniyle engelli rampasi kullanilamiyor.,Zabıta,Kaldırım işgali,Zabıta Müdürlüğü,4,0
+Gece gec saatlere kadar canli muzik yapiliyor.,Zabıta,Gürültü şikayeti,Zabıta Müdürlüğü,3,0
+Ruhsatsiz seyyar saticilar her gun geliyor.,Zabıta,Seyyar satıcı,Zabıta Müdürlüğü,2,0
+Kanalizasyon kapagindan surekli pis su tasiyor.,Su ve Kanalizasyon,Kanalizasyon taşması,İSKİ / ASKİ / İZSU,5,0
+Mahallede saatlerdir su yok.,Su ve Kanalizasyon,Su kesintisi,İSKİ / ASKİ / İZSU,4,0
+Yarali karga kaldirimda hareket edemiyor.,Sokak Hayvanları,Yaralı hayvan,Veteriner İşleri,3,0
+Sokak kopekleri sabahlari cocuklari korkutuyor.,Sokak Hayvanları,Saldırgan köpek,Veteriner İşleri,4,0
+belediye cevap versin artik,-,-,-,1,1
+"Ana caddedeki yaya geçidi çizgileri iyice solmuş, gece hiç görünmüyor.",Ulaşım,Yol çizgileri silinmiş,Ulaşım Dairesi,3,0
+"Kavşaktaki şerit çizgileri silinmiş, araçlar nasıl sıralanacağını bilmiyor.",Ulaşım,Yol çizgileri silinmiş,Ulaşım Dairesi,2,0
+"Okul önündeki yol çizgileri tamamen kaybolmuş, çocuklar için tehlikeli.",Ulaşım,Yol çizgileri silinmiş,Ulaşım Dairesi,4,0
