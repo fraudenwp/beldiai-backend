@@ -45,6 +45,18 @@ dataset this small; this mode is how to tell that apart from a result that
 holds up across several splits. LLMClassifier is not part of this mode --
 repeating it across several seeds would multiply its API cost for the same
 question --multi-seed exists to answer for free.
+
+--hard-examples is a third mode: instead of scoring against ground truth, it
+runs RuleBased and TFIDF (trained on --train, same as the default mode) --
+and LLM too if --include-llm is also passed -- over
+data/hard_examples.csv's realistic, deliberately messy, unlabeled requests
+(mixed topics in one sentence, vague phrasing, slang/typos/abbreviations, an
+out-of-taxonomy request) and prints each classifier's prediction for each
+example side by side. There is no accuracy here to measure -- these examples
+were picked precisely because there is no single obviously-correct category
+for several of them -- the point is watching how each classifier actually
+behaves on real-world phrasing, not the clean, single-topic style of the
+labeled dataset.
 """
 
 import argparse
@@ -89,6 +101,8 @@ _DEFAULT_MULTI_SEED_INPUT = Path("data/labeled_requests.csv")
 _DEFAULT_MULTI_SEED_SEEDS: List[int] = [1, 2, 3, 4, 5]
 _DEFAULT_MULTI_SEED_TEST_SIZE = 0.2  # matches split_labeled_requests.py's default
 
+_DEFAULT_HARD_EXAMPLES_INPUT = Path("data/hard_examples.csv")
+
 _COLUMN_WIDTH = 6
 _SUPPORT_WIDTH = 5
 _METRIC_HEADERS = ["P", "R", "F1", "Ab"]
@@ -117,6 +131,16 @@ def _load_labeled_rows(path: Path) -> Tuple[List[str], List[str]]:
     with path.open(newline="", encoding="utf-8") as csv_file:
         rows = list(csv.DictReader(csv_file))
     return _non_spam_texts_and_categories(rows)
+
+
+def _load_hard_example_texts(path: Path) -> List[str]:
+    """The `text` column of a hard-examples CSV -- see the module
+    docstring's --hard-examples section. Unlike _load_labeled_rows, there is
+    no category/is_spam column to read: these examples have no ground truth
+    by design.
+    """
+    with path.open(newline="", encoding="utf-8") as csv_file:
+        return [row["text"] for row in csv.DictReader(csv_file)]
 
 
 def _macro_f1(metrics: Dict[str, ClassMetrics]) -> float:
@@ -284,6 +308,21 @@ def _print_llm_usage(
     )
 
 
+def _print_hard_examples(
+    texts: List[str], predictions: List[Tuple[str, List[Optional[str]]]]
+) -> None:
+    """Each hard example, followed by every classifier's prediction for it --
+    see the module docstring's --hard-examples section for why there is no
+    accuracy to report here, only predictions to eyeball side by side.
+    """
+    for index, text in enumerate(texts):
+        print(f"{index + 1}. {text}")
+        for name, classifier_predictions in predictions:
+            prediction = classifier_predictions[index]
+            print(f"   {name}: {prediction if prediction is not None else '(abstain)'}")
+        print()
+
+
 def _metric_cell(metrics: Optional[ClassMetrics]) -> str:
     if metrics is None:
         return "n/a".rjust(_COLUMN_WIDTH) * len(_METRIC_HEADERS)
@@ -393,6 +432,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--multi-seed-test-size", type=float, default=_DEFAULT_MULTI_SEED_TEST_SIZE
     )
+    parser.add_argument(
+        "--hard-examples",
+        action="store_true",
+        help=(
+            "Instead of scoring against ground truth, run RuleBased/TFIDF "
+            "(and LLM if --include-llm is also passed) on "
+            "--hard-examples-input's realistic, unlabeled hard examples and "
+            "print each classifier's prediction side by side. No accuracy "
+            "is measured -- there is no ground truth for these on purpose."
+        ),
+    )
+    parser.add_argument(
+        "--hard-examples-input", type=Path, default=_DEFAULT_HARD_EXAMPLES_INPUT
+    )
     args = parser.parse_args(argv)
 
     if args.multi_seed:
@@ -405,6 +458,41 @@ def main(argv: Optional[List[str]] = None) -> int:
             args.tfidf_confidence_threshold,
         )
         _print_multi_seed_summary(results)
+        return 0
+
+    if args.hard_examples:
+        hard_example_texts = _load_hard_example_texts(args.hard_examples_input)
+        train_texts, train_categories = _load_labeled_rows(args.train)
+
+        tfidf_c = _select_tfidf_c(
+            train_texts, train_categories, args.tfidf_confidence_threshold
+        )
+        tfidf_classifier = TfidfClassifier(
+            confidence_threshold=args.tfidf_confidence_threshold, C=tfidf_c
+        ).fit(train_texts, train_categories)
+
+        hard_example_predictions: List[Tuple[str, List[Optional[str]]]] = [
+            ("RuleBased", RuleBasedClassifier().predict_all(hard_example_texts)),
+            ("TFIDF", tfidf_classifier.predict_all(hard_example_texts)),
+        ]
+
+        hard_example_llm_usage: Optional[LLMUsage] = None
+        if args.include_llm:
+            llm_classifier = LLMClassifier(
+                confidence_threshold=args.llm_confidence_threshold
+            )
+            hard_example_predictions.append(
+                ("LLM", llm_classifier.predict_all(hard_example_texts))
+            )
+            hard_example_llm_usage = llm_classifier.usage_summary()
+
+        _print_hard_examples(hard_example_texts, hard_example_predictions)
+        if hard_example_llm_usage is not None:
+            _print_llm_usage(
+                hard_example_llm_usage,
+                args.llm_input_price_per_million,
+                args.llm_output_price_per_million,
+            )
         return 0
 
     train_texts, train_categories = _load_labeled_rows(args.train)
