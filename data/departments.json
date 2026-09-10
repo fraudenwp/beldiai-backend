@@ -1,0 +1,201 @@
+[
+  {
+    "municipality": "İstanbul Büyükşehir Belediyesi",
+    "department": "Fen İşleri Dairesi Başkanlığı",
+    "responsibility": "Yol, kaldırım, asfalt, bakım ve onarım çalışmaları",
+    "example_complaints": [
+      "Yol çukuru",
+      "kaldırım kırığı",
+      "asfalt bozulması",
+      "rögar kapağı arızası"
+    ]
+  },
+  {
+    "municipality": "İstanbul Büyükşehir Belediyesi",
+    "department": "Park Bahçe ve Yeşil Alanlar Dairesi Başkanlığı",
+    "responsibility": "Parklar, çocuk oyun alanları ve yeşil alanların bakımını yapmak",
+    "example_complaints": [
+      "Kırık salıncak",
+      "kurumuş ağaç",
+      "çimlerin bakımsız olması"
+    ]
+  },
+  {
+    "municipality": "İstanbul Büyükşehir Belediyesi",
+    "department": "Temizlik İşleri Dairesi Başkanlığı",
+    "responsibility": "Çevre temizliği ve atık yönetimi",
+    "example_complaints": [
+      "Çöp toplanmıyor",
+      "konteyner dolu",
+      "çevre kirliliği"
+    ]
+  },
+  {
+    "municipality": "İstanbul Büyükşehir Belediyesi",
+    "department": "Zabıta Dairesi Başkanlığı",
+    "responsibility": "Kamu düzenini sağlamak, işyeri denetimleri yapmak, kaldırım işgallerini önlemek",
+    "example_complaints": [
+      "Seyyar satıcı",
+      "kaldırım işgali",
+      "gürültü şikayeti"
+    ]
+  },
+  {
+    "municipality": "İstanbul Büyükşehir Belediyesi",
+    "department": "İSKİ",
+    "responsibility": "krili suyu arıtmak temiz suları korumak altyapıyı korumak",
+    "example_complaints": [
+      "İSKİ yerlerinden gelen kötü kokular"
+    ]
+  },
+  {
+    "municipality": "İstanbul Büyükşehir Belediyesi",
+    "department": "Ulaşım Dairesi Başkanlığı",
+    "responsibility": "Trafik düzenlemeleri, sinyalizasyon ve toplu ulaşım altyapısı",
+    "example_complaints": [
+      "Trafik lambası arızası",
+      "hasarlı durak",
+      "yol çizgilerinin silinmesi"
+    ]
+  },
+  {
+    "municipality": "Ankara Büyükşehir Belediyesi",
+    "department": "EGO Genel Müdürlüğü",
+    "responsibility": "Toplu taşıma hizmetleri, otobüs ve durakların yönetimi",
+    "example_complaints": [
+      "Otobüs gecikmesi",
+      "durak hasarı",
+      "şoför şikayeti"
+    ]
+  },
+  {
+    "municipality": "Ankara Büyükşehir Belediyesi",
+    "department": "Fen İşleri Dairesi Başkanlığı",
+    "responsibility": "Yol, kaldırım, asfalt ve altyapı bakım-onarım hizmetlerini yürütmek",
+    "example_complaints": [
+      "Yol çukuru",
+      "asfalt bozukluğu",
+      "kaldırım kırığı"
+    ]
+  },
+  {
+    "municipality": "Ankara Büyükşehir Belediyesi",
+    "department": "ASKİ Genel Müdürlüğü",
+    "responsibility": "İçme suyu, kanalizasyon ve altyapı hizmetleri",
+    "example_complaints": [
+      "Su kesintisi",
+      "boru patlağı",
+      "kanalizasyon taşması"
+    ]
+  },
+  {
+    "municipality": "Ankara Büyükşehir Belediyesi",
+    "department": "İtfaiye Dairesi Başkanlığı",
+    "responsibility": "Yangın güvenliği, kurtarma ve acil müdahale hizmetleri",
+    "example_complaints": [
+      "Yangın ihbarı",
+      "yangın musluğu arızası",
+      "tehlikeli bina"
+    ]
+  },
+  {
+    "municipality": "Ankara Büyükşehir Belediyesi",
+    "department": "Kültür ve Sosyal İşler Dairesi Başkanlığı",
+    "responsibility": "Kültürel etkinlikler ve sosyal hizmetlerin yürütülmesi",
+    "example_complaints": [
+      "Etkinlik talebi",
+      "kültür merkezi şikayeti",
+      "kurs başvurusu"
+    ]
+  },
+  {
+    "municipality": "İzmir Büyükşehir Belediyesi",
+    "department": "İZSU Genel Müdürlüğü",
+    "responsibility": "İçme suyu, kanalizasyon ve yağmur suyu altyapısını yönetmek",
+    "example_complaints": [
+      "Su kesintisi",
+      "boru patlağı",
+      "kanalizasyon taşması"
+    ]
+  },
+  {
+    "municipality": "İzmir Büyükşehir Belediyesi",
+    "department": "Park ve Bahçeler Dairesi Başkanlığı",
+    "responsibility": "Parkların, yeşil alanların ve rekreasyon alanlarının bakımını yapmak",
+    "example_complaints": [
+      "Kurumuş ağaç",
+      "kırık bank",
+      "bakımsız park"
+    ]
+  },
+  {
+    "municipality": "İzmir Büyükşehir Belediyesi",
+    "department": "İtfaiye Dairesi Başkanlığı",
+    "responsibility": "Yangın söndürme, kurtarma ve acil durum hizmetlerini yürütmek",
+    "example_complaints": [
+      "Yangın ihbarı",
+      "yangın musluğu arızası",
+      "mahsur kalan hayvan"
+    ]
+  },
+  {
+    "municipality": "İzmir Büyükşehir Belediyesi",
+    "department": "Mezarlıklar Dairesi Başkanlığı",
+    "responsibility": "Mezarlıkların bakımını ve defin hizmetlerini yürütmek",
+    "example_complaints": [
+      "Mezarlık temizliği",
+      "çeşme arızası",
+      "otların temizlenmemesi"
+    ]
+  },
+  {
+    "municipality": "İzmir Büyükşehir Belediyesi",
+    "department": "Sosyal Hizmetler Dairesi Başkanlığı",
+    "responsibility": "Sosyal yardım, yaşlı ve engelli destek hizmetlerini yürütmek",
+    "example_complaints": [
+      "Sosyal yardım başvurusu",
+      "yaşlı destek talebi",
+      "engelli hizmetleri"
+    ]
+  },
+  {
+    "municipality": "Sarıyer Belediyesi",
+    "department": "Ruhsat ve Denetim Müdürlüğü",
+    "responsibility": "İş yerlerinin ruhsatlandırılması ve denetlenmesini yürütmek",
+    "example_complaints": [
+      "Ruhsatsız iş yeri",
+      "gürültü yapan işletme",
+      "kurallara aykırı faaliyet"
+    ]
+  },
+  {
+    "municipality": "Sarıyer Belediyesi",
+    "department": "Veteriner İşleri Müdürlüğü",
+    "responsibility": "Sokak hayvanlarının korunması, tedavisi ve rehabilitasyonunu sağlamak",
+    "example_complaints": [
+      "Yaralı kedi",
+      "saldırgan köpek",
+      "mama talebi"
+    ]
+  },
+  {
+    "municipality": "Sarıyer Belediyesi",
+    "department": "Park ve Bahçeler Müdürlüğü",
+    "responsibility": "Parkların, yeşil alanların ve çocuk oyun alanlarının bakımını yapmak",
+    "example_complaints": [
+      "Kırık salıncak",
+      "kurumuş ağaç",
+      "çimlerin bakımsız olması"
+    ]
+  },
+  {
+    "municipality": "Sarıyer Belediyesi",
+    "department": "Temizlik İşleri Müdürlüğü",
+    "responsibility": "Cadde, sokak ve ortak kullanım alanlarının temizliğini sağlamak",
+    "example_complaints": [
+      "Çöp alınmıyor",
+      "konteyner dolu",
+      "çevre kirliliği"
+    ]
+  }
+]
