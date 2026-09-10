@@ -17,6 +17,7 @@ from src.models.categories.sqlmodels.request_department_assignment_history impor
     RequestDepartmentAssignmentHistory,
 )
 from src.models.categories.sqlmodels.request_file import RequestFile
+from src.models.categories.sqlmodels.request_notification import RequestNotification
 from src.models.categories.sqlmodels.request_resolution_status_history import (
     RequestResolutionStatusHistory,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "RequestCategory",
     "RequestDepartmentAssignmentHistory",
     "RequestFile",
+    "RequestNotification",
     "RequestResolutionStatusHistory",
     "RequestReviewStatusHistory",
     "RequestType",

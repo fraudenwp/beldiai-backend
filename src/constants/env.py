@@ -90,3 +90,15 @@ MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "10"))
 # file limit must not be rejected for its envelope. The per-file limit is
 # still what decides whether an upload is accepted.
 MAX_REQUEST_BODY_BYTES = (MAX_FILE_SIZE_MB + 2) * 1024 * 1024
+
+# SMTP server settings for citizen notifications (Mailpit in development, real SMTP in production)
+SMTP_HOST = os.getenv(
+    "SMTP_HOST", "mailpit" if ENVIRONMENT == "development" else "localhost"
+)
+SMTP_PORT = int(os.getenv("SMTP_PORT", "1025"))
+SMTP_USERNAME = os.getenv("SMTP_USERNAME", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", "noreply@beldi.ai")
+SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME", "BeldiAI")
+SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "false").lower() in ("true", "1", "yes")
+SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", "false").lower() in ("true", "1", "yes")

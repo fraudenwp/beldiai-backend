@@ -15,6 +15,9 @@ if TYPE_CHECKING:
         RequestDepartmentAssignmentHistory,
     )
     from src.models.categories.sqlmodels.request_file import RequestFile
+    from src.models.categories.sqlmodels.request_notification import (
+        RequestNotification,
+    )
     from src.models.categories.sqlmodels.request_resolution_status_history import (
         RequestResolutionStatusHistory,
     )
@@ -161,6 +164,10 @@ class Request(RequestBase, TableBase, table=True):
             back_populates="request",
             sa_relationship_kwargs=dict(lazy="noload"),
         )
+    )
+    notifications: List["RequestNotification"] = Relationship(
+        back_populates="request",
+        sa_relationship_kwargs=dict(lazy="noload"),
     )
 
 

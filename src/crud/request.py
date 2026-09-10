@@ -21,6 +21,9 @@ from src.models.categories.sqlmodels.request import (
     RequestCreate,
     RequestUpdate,
 )
+from src.models.categories.sqlmodels.request_department_assignment_history import (
+    RequestDepartmentAssignmentHistory,
+)
 from src.models.categories.sqlmodels.request_resolution_status_history import (
     RequestResolutionStatusHistory,
 )
@@ -245,6 +248,19 @@ class RequestCRUD:
                         request_id=request_id, status=payload[field], **changed_by
                     )
                 )
+
+        if (
+            "department_id" in payload
+            and payload["department_id"] != previous.department_id
+            and payload["department_id"] is not None
+        ):
+            await db.execute(
+                insert(RequestDepartmentAssignmentHistory).values(
+                    request_id=request_id,
+                    department_id=payload["department_id"],
+                    **changed_by,
+                )
+            )
 
         await db.commit()
         return RequestResponse.model_validate(request)

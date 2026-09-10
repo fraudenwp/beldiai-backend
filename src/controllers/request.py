@@ -1,11 +1,13 @@
 """Request endpoints. Kept thin: each route delegates straight to the crud layer."""
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
+from src.constants.notification_event_type import NotificationEventType
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
 from src.constants.role import Role
@@ -13,6 +15,7 @@ from src.crud.request import RequestCRUD
 from src.crud.request_department_assignment_history import (
     RequestDepartmentAssignmentHistoryCRUD,
 )
+from src.crud.request_notification import RequestNotificationCRUD
 from src.crud.request_resolution_status_history import (
     RequestResolutionStatusHistoryCRUD,
 )
@@ -27,13 +30,20 @@ from src.models.categories.basemodels.response.request_history import (
     RequestResolutionStatusHistoriesResponse,
     RequestReviewStatusHistoriesResponse,
 )
+from src.models.categories.basemodels.response.request_notification import (
+    RequestNotificationsResponse,
+)
 from src.models.categories.basemodels.response.task import TaskEnqueuedResponse
 from src.models.categories.sqlmodels.request import RequestCreate, RequestUpdate
 from src.tasks.categories.request import (
     cron_open_request_summary,
     notify_request_created_task,
+    notify_request_department_assigned_task,
+    notify_request_status_changed_task,
 )
 from src.utils.current_user import CurrentUser, get_current_user, require_role
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/request", tags=["request"])
 
@@ -111,7 +121,16 @@ class RequestController:
         data: RequestCreate,
         db: AsyncSession = Depends(get_session),
     ):
-        return await RequestCRUD.create_request(data, db)
+        request = await RequestCRUD.create_request(data, db)
+        try:
+            await notify_request_created_task.kiq(request.id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to enqueue notify_request_created_task for request %s: %s",
+                request.id,
+                exc,
+            )
+        return request
 
     @staticmethod
     @router.patch(
@@ -133,6 +152,7 @@ class RequestController:
         changed_by_administrator_id = (
             current_user.id if current_user.role == Role.ADMINISTRATOR else None
         )
+        previous = await RequestCRUD.read_request(request_id, db, current_user)
         request = await RequestCRUD.update_request(
             request_id,
             data,
@@ -143,6 +163,49 @@ class RequestController:
         )
         if request is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+
+        if previous:
+            try:
+                if (
+                    data.department_id is not None
+                    and data.department_id != previous.department_id
+                ):
+                    await notify_request_department_assigned_task.kiq(
+                        request.id, data.department_id
+                    )
+
+                if (
+                    data.resolution_status is not None
+                    and data.resolution_status != previous.resolution_status
+                ):
+                    if data.resolution_status == ResolutionStatus.RESOLVED:
+                        await notify_request_status_changed_task.kiq(
+                            request.id,
+                            NotificationEventType.STATUS_RESOLVED.value,
+                            request.resolution_description,
+                        )
+                    elif data.resolution_status == ResolutionStatus.UNRESOLVED:
+                        await notify_request_status_changed_task.kiq(
+                            request.id,
+                            NotificationEventType.STATUS_UNRESOLVED.value,
+                            request.resolution_description,
+                        )
+                elif (
+                    data.review_status is not None
+                    and data.review_status != previous.review_status
+                    and data.review_status == ReviewStatus.REJECTED
+                ):
+                    await notify_request_status_changed_task.kiq(
+                        request.id,
+                        NotificationEventType.STATUS_REJECTED.value,
+                        request.resolution_description,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to enqueue milestone notification task for request %s: %s",
+                    request.id,
+                    exc,
+                )
         return request
 
     @staticmethod
@@ -295,4 +358,26 @@ class RequestController:
             department_assignment_histories=await RequestDepartmentAssignmentHistoryCRUD.read_all_by_request_id(
                 request_id, db
             ),
+        )
+
+    @staticmethod
+    @router.get(
+        "/{request_id}/notifications/",
+        response_model=RequestNotificationsResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def read_request_notifications(
+        request_id: str,
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
+        current_user: CurrentUser = Depends(
+            require_role(Role.ADMINISTRATOR, Role.STAFF)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        """Fetch notification attempts (audit trail) for a single request."""
+        if await RequestCRUD.read_request(request_id, db, current_user) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+        return await RequestNotificationCRUD.read_notifications(
+            request_id, skip, limit, db
         )

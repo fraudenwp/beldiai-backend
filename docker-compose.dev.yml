@@ -6,6 +6,10 @@ x-common-env: &common-env
   JWT_SECRET_KEY: dev-only-insecure-key-change-me-please
   REDIS_URL: redis://redis:6379
   ENV: development
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  SMTP_FROM_EMAIL: noreply@beldi.ai
+  SMTP_FROM_NAME: BeldiAI
   # src/ is bind-mounted, so bytecode would land in the host tree and
   # keep tripping the worker's --reload watcher.
   PYTHONDONTWRITEBYTECODE: "1"
@@ -153,6 +157,14 @@ services:
       interval: 3s
       timeout: 3s
       retries: 10
+
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      # SMTP port
+      - "1025:1025"
+      # Web UI for inspecting captured emails
+      - "8025:8025"
 
 volumes:
   pgdata:
