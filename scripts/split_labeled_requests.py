@@ -12,13 +12,22 @@ together with any other row a future dataset gives category="-"; spam rows
 are stratified on is_spam instead, everything else on category. The split is
 deterministic (fixed random seed by default) so re-running it against the
 same input reproduces the same train/test rows.
+
+The splitting logic itself (`stratified_split`/`_stratum_key`) lives in
+src/utils/stratified_split.py, not here -- src/services/tfidf_classifier.py's
+select_c also needs it (to carve its own validation split out of training
+data), and src/ can't depend on scripts/. Re-exported here so this stays the
+one CLI entrypoint for producing the train/test files on disk, and so
+existing imports of `scripts.split_labeled_requests.stratified_split` keep
+working.
 """
 
 import argparse
 import csv
-import random
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+from src.utils.stratified_split import _stratum_key, stratified_split
 
 _DEFAULT_INPUT = Path("data/labeled_requests.csv")
 _DEFAULT_TRAIN_OUTPUT = Path("data/labeled_requests_train.csv")
@@ -26,42 +35,7 @@ _DEFAULT_TEST_OUTPUT = Path("data/labeled_requests_test.csv")
 _DEFAULT_TEST_SIZE = 0.2
 _DEFAULT_SEED = 42
 
-
-def _stratum_key(row: Dict[str, str]) -> str:
-    """Spam rows all carry category="-", so they are stratified on is_spam
-    instead of the (shared, meaningless) category value.
-    """
-    return "spam" if row["is_spam"] == "1" else row["category"]
-
-
-def stratified_split(
-    rows: List[Dict[str, str]],
-    test_size: float = _DEFAULT_TEST_SIZE,
-    seed: int = _DEFAULT_SEED,
-) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
-    """Split rows into (train, test), preserving each stratum's class balance.
-
-    Deterministic for a given (rows, test_size, seed): strata are visited in
-    a fixed (sorted) order and shuffled with a seeded RNG, so re-running with
-    the same inputs reproduces the same split. A stratum with only one row
-    goes entirely to train -- there is no way to put a row in both halves.
-    """
-    strata: Dict[str, List[Dict[str, str]]] = {}
-    for row in rows:
-        strata.setdefault(_stratum_key(row), []).append(row)
-
-    rng = random.Random(seed)
-    train: List[Dict[str, str]] = []
-    test: List[Dict[str, str]] = []
-    for key in sorted(strata):
-        stratum_rows = list(strata[key])
-        rng.shuffle(stratum_rows)
-        test_count = (
-            max(1, round(len(stratum_rows) * test_size)) if len(stratum_rows) > 1 else 0
-        )
-        test.extend(stratum_rows[:test_count])
-        train.extend(stratum_rows[test_count:])
-    return train, test
+__all__ = ["_stratum_key", "main", "stratified_split"]
 
 
 def _read_rows(path: Path) -> Tuple[List[str], List[Dict[str, str]]]:

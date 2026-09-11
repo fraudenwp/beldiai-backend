@@ -11,6 +11,9 @@ if TYPE_CHECKING:
     from src.models.categories.sqlmodels.department import Department
     from src.models.categories.sqlmodels.petition import Petition
     from src.models.categories.sqlmodels.request_category import RequestCategory
+    from src.models.categories.sqlmodels.request_classification_history import (
+        RequestClassificationHistory,
+    )
     from src.models.categories.sqlmodels.request_department_assignment_history import (
         RequestDepartmentAssignmentHistory,
     )
@@ -166,6 +169,10 @@ class Request(RequestBase, TableBase, table=True):
         )
     )
     notifications: List["RequestNotification"] = Relationship(
+        back_populates="request",
+        sa_relationship_kwargs=dict(lazy="noload"),
+    )
+    classification_history: List["RequestClassificationHistory"] = Relationship(
         back_populates="request",
         sa_relationship_kwargs=dict(lazy="noload"),
     )

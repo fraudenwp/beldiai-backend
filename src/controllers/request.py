@@ -36,6 +36,7 @@ from src.models.categories.basemodels.response.request_notification import (
 from src.models.categories.basemodels.response.task import TaskEnqueuedResponse
 from src.models.categories.sqlmodels.request import RequestCreate, RequestUpdate
 from src.tasks.categories.request import (
+    classify_request_task,
     cron_open_request_summary,
     notify_request_created_task,
     notify_request_department_assigned_task,
@@ -127,6 +128,14 @@ class RequestController:
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Failed to enqueue notify_request_created_task for request %s: %s",
+                request.id,
+                exc,
+            )
+        try:
+            await classify_request_task.kiq(request.id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to enqueue classify_request_task for request %s: %s",
                 request.id,
                 exc,
             )

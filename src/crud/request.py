@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func, insert, select, update
 from starlette import status
 
+from src.constants.classifier_name import ClassifierName
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
 from src.constants.role import Role
@@ -20,6 +21,9 @@ from src.models.categories.sqlmodels.request import (
     Request,
     RequestCreate,
     RequestUpdate,
+)
+from src.models.categories.sqlmodels.request_classification_history import (
+    RequestClassificationHistory,
 )
 from src.models.categories.sqlmodels.request_department_assignment_history import (
     RequestDepartmentAssignmentHistory,
@@ -259,6 +263,27 @@ class RequestCRUD:
                     request_id=request_id,
                     department_id=payload["department_id"],
                     **changed_by,
+                )
+            )
+
+        if (
+            "request_category_id" in payload
+            and payload["request_category_id"] != previous.request_category_id
+            and payload["request_category_id"] is not None
+        ):
+            # A human setting the category directly is a classification
+            # event too (ClassifierName.OPERATOR), not just a plain field
+            # update -- see RequestClassificationHistory's model docstring
+            # for why this isn't shaped like the single-actor histories
+            # above (overridden_by_* names the actor the same way
+            # changed_by_* does, but neither is required to be set here).
+            await db.execute(
+                insert(RequestClassificationHistory).values(
+                    request_id=request_id,
+                    classifier_name=ClassifierName.OPERATOR,
+                    predicted_category_id=payload["request_category_id"],
+                    overridden_by_staff_id=changed_by_staff_id,
+                    overridden_by_administrator_id=changed_by_administrator_id,
                 )
             )
 
