@@ -110,3 +110,11 @@ SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", "false").lower() in ("true", "1", "yes"
 # change, never an accident. ANTHROPIC_API_KEY itself is not read here:
 # anthropic.Anthropic() resolves it from the environment on its own.
 ANTHROPIC_CLASSIFIER_MODEL = os.getenv("ANTHROPIC_CLASSIFIER_MODEL", "claude-haiku-4-5")
+
+# Timeout (seconds) for LLMClassifier's Anthropic API calls. The SDK's own
+# default is 10 minutes plus automatic retries on top -- fine for an
+# interactive script, but a classification call running inside a Taskiq
+# task must fail fast instead of tying up a worker that long.
+ANTHROPIC_REQUEST_TIMEOUT_SECONDS = float(
+    os.getenv("ANTHROPIC_REQUEST_TIMEOUT_SECONDS", "30")
+)
