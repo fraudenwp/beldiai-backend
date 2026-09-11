@@ -22,3 +22,6 @@ filetype
 # TF-IDF + Logistic Regression baseline in src/services/tfidf_classifier.py
 # (issue #20 classifier comparison)
 scikit-learn
+# LLM-based baseline in src/services/llm_classifier.py (issue #20 classifier
+# comparison), calls the Anthropic API
+anthropic
