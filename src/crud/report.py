@@ -144,7 +144,9 @@ class ReportCRUD:
                             first_resolved_at.c.resolved_at - Request.created_at,
                         )
                     )
-                ).join(Request, Request.id == first_resolved_at.c.request_id)
+                )
+                .select_from(Request)
+                .join(first_resolved_at, first_resolved_at.c.request_id == Request.id)
             )
         ).scalar()
         average_resolution_hours = (

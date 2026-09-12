@@ -8,6 +8,7 @@ from src.controllers import (
     department,
     department_staff,
     petition,
+    report,
     request,
     request_category,
     request_file,
@@ -21,6 +22,7 @@ api_router.include_router(auth.router)
 api_router.include_router(department.router)
 api_router.include_router(department_staff.router)
 api_router.include_router(petition.router)
+api_router.include_router(report.router)
 api_router.include_router(request.router)
 api_router.include_router(request_category.router)
 api_router.include_router(request_file.router)
