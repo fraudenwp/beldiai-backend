@@ -163,11 +163,21 @@ class RequestCRUD:
         request_type_id: Optional[str] = None,
         review_status: Optional[ReviewStatus] = None,
         resolution_status: Optional[ResolutionStatus] = None,
+        unclassified: Optional[bool] = None,
     ) -> RequestsResponse:
         """Page through requests, optionally narrowed by any of the filters.
 
         Filters collapse into one .where(*conditions) call rather than chained
         .where()s, so this stays a single WHERE clause however many are active.
+
+        `unclassified=True` adds request_category_id IS NULL -- an operator's
+        "needs manual triage" queue (requests the hybrid classifier never
+        assigned a category to). `unclassified=False` behaves the same as not
+        passing it at all: this is a filter to add, not a NOT NULL toggle.
+        Conflicts with `request_category_id` (a request can't both have no
+        category and one specific category) are rejected by the controller
+        before this is ever called, so this only applies the filter it was
+        given.
         """
         supplied = {
             Request.department_id: department_id,
@@ -181,6 +191,8 @@ class RequestCRUD:
         conditions += [
             column == value for column, value in supplied.items() if value is not None
         ]
+        if unclassified is True:
+            conditions.append(Request.request_category_id.is_(None))
 
         total = (
             await db.execute(

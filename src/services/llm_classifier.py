@@ -220,17 +220,31 @@ class LLMClassifier:
     """Predicts a request's category via the Claude API.
 
     predict()/predict_all() return None (abstain) -- never raise -- when:
-    the API call fails for any reason (network, timeout, rate limit, auth,
-    5xx -- anything anthropic.APIError covers); the response has no text
-    block; the text isn't valid JSON (structured outputs makes this rare,
-    but a refusal can still produce a non-conforming response -- see the
-    module docstring); the JSON is missing any of the four expected fields;
-    the model says the request is out of scope (_OUT_OF_SCOPE); `confidence`
-    is below confidence_threshold; or the top two candidates are too close
-    together (confidence - second_confidence < min_confidence_margin --
-    see the module docstring's "Confidence calibration" section). This
-    mirrors RequestClassificationEvaluator's abstain handling and
-    RuleBasedClassifier / TfidfClassifier's predict() contract.
+    the API call fails for a reason anthropic.APIError covers (network,
+    timeout, rate limit, a 401/403 the server actually returned, 5xx); the
+    response has no text block; the text isn't valid JSON (structured
+    outputs makes this rare, but a refusal can still produce a
+    non-conforming response -- see the module docstring); the JSON is
+    missing any of the four expected fields; the model says the request is
+    out of scope (_OUT_OF_SCOPE); `confidence` is below confidence_threshold;
+    or the top two candidates are too close together (confidence -
+    second_confidence < min_confidence_margin -- see the module docstring's
+    "Confidence calibration" section). This mirrors
+    RequestClassificationEvaluator's abstain handling and RuleBasedClassifier
+    / TfidfClassifier's predict() contract.
+
+    Not every auth-shaped failure is actually an anthropic.APIError, though:
+    a missing/unresolvable ANTHROPIC_API_KEY makes the SDK raise a plain
+    TypeError while building request headers, before any request reaches the
+    network -- outside the anthropic.APIError hierarchy entirely, so
+    _classify_one's `except anthropic.APIError` does not catch it and it
+    propagates out of predict()/classify() instead of abstaining. In
+    practice this is still caught -- one layer up, by
+    classify_request_task's own broad `except Exception` (see
+    src/tasks/categories/request.py) -- which records it as a SYSTEM history
+    row and leaves the request open for manual triage, same end result as an
+    abstain. That safety net is what actually saves this case, not a
+    documented part of this class's own abstain contract.
 
     classify()/classify_all() return the fuller LLMClassificationDetail
     behind that decision instead -- including a category/confidence that

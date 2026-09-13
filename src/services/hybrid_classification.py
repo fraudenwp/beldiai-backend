@@ -16,6 +16,17 @@ running the classifiers and resolving their category *names* to
 RequestCategory ids (hence the `db` parameter); it does not touch Request
 or RequestClassificationHistory itself.
 
+Data-sharing note (KVKK / third-party disclosure): when TfidfClassifier
+abstains, the citizen's raw request text (Request.description, verbatim --
+whatever they typed, unredacted) is sent to Anthropic's API as part of the
+LLMClassifier().classify(text) call below. This is the one point in the
+whole hybrid flow where a citizen's own words leave this system's
+infrastructure for a third-party service; see src/services/llm_classifier.py's
+module docstring for how that call is made (prompt injection handling,
+no logging of the text by this codebase) but not for whether Anthropic's
+own data-handling terms satisfy this municipality's own KVKK obligations --
+that is a policy decision, not something this module can decide on its own.
+
 TfidfClassifier needs to be fit on data/labeled_requests_train.csv before
 it can predict, and refitting it on every single classify() call would
 mean re-fitting the same vectorizer + logistic regression per incoming
