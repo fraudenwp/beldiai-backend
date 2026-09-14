@@ -4,8 +4,9 @@ Focuses on this script's own logic -- TfidfClassifier and
 RequestClassificationEvaluator's own correctness are covered in
 test_tfidf_classifier.py / test_request_classification.py. What's specific
 here: the FPR formula (1 - recall of the "0"/not-spam class), that spam
-rows are excluded from the category sweep, and that both sweeps produce one
-value per seed per threshold without leaking test data into training.
+rows are excluded from the category and urgency sweeps, and that all three
+sweeps produce one value per seed per threshold without leaking test data
+into training.
 """
 
 import csv
@@ -15,13 +16,14 @@ from typing import Dict, List
 import pytest
 
 from scripts.select_confidence_thresholds import (
-    _category_metrics_at_threshold,
     _load_rows,
     _mean_and_std,
+    _multiclass_metrics_at_threshold,
     _spam_metrics_at_threshold,
     main,
     sweep_category_thresholds,
     sweep_spam_thresholds,
+    sweep_urgency_thresholds,
 )
 from src.services.request_classification import RequestClassificationEvaluator
 from src.services.tfidf_classifier import TfidfClassifier
@@ -71,7 +73,52 @@ def _fake_category_rows() -> List[Dict[str, str]]:
                     "category": category,
                     "sub_category": "-",
                     "department": "-",
-                    "urgency": "2",
+                    # Varies 2-5 rather than a constant "2" so this fixture
+                    # also has enough urgency-label diversity for
+                    # sweep_urgency_thresholds to fit on (a single-class
+                    # urgency column would make LogisticRegression raise) --
+                    # used by _fake_full_dataset_rows below, where main()'s
+                    # default run now exercises all three sweeps, not two.
+                    "urgency": str(2 + i % 4),
+                    "is_spam": "0",
+                }
+            )
+    rows.append(
+        {
+            "text": "asdasdasd",
+            "category": "-",
+            "sub_category": "-",
+            "department": "-",
+            "urgency": "1",
+            "is_spam": "1",
+        }
+    )
+    return rows
+
+
+def _fake_urgency_rows() -> List[Dict[str, str]]:
+    """4 urgency levels x 10 rows with disjoint, unambiguous vocabulary
+    (same pattern as _fake_category_rows, keyed by urgency instead of
+    category), plus one spam row (urgency="1", excluded by
+    sweep_urgency_thresholds the same way spam rows are excluded from the
+    category sweep -- their urgency column is a placeholder, not a real
+    label; see sweep_urgency_thresholds's own docstring).
+    """
+    rows: List[Dict[str, str]] = []
+    for urgency, phrase in [
+        ("2", "kirmizi elma"),
+        ("3", "mavi araba"),
+        ("4", "yesil cim"),
+        ("5", "sari muz"),
+    ]:
+        for i in range(10):
+            rows.append(
+                {
+                    "text": f"{phrase} ornek {i}",
+                    "category": "Altyapı",
+                    "sub_category": "-",
+                    "department": "-",
+                    "urgency": urgency,
                     "is_spam": "0",
                 }
             )
@@ -229,7 +276,7 @@ def test_spam_metrics_at_threshold_handles_missing_not_spam_class():
     assert fpr == 0.0
 
 
-def test_category_metrics_at_threshold_computes_macro_averages():
+def test_multiclass_metrics_at_threshold_computes_macro_averages_for_category():
     rows = _fake_category_rows()
     non_spam_rows = [row for row in rows if row["is_spam"] != "1"]
     train_rows = non_spam_rows[:24]
@@ -239,8 +286,33 @@ def test_category_metrics_at_threshold_computes_macro_averages():
     test_texts = [row["text"] for row in test_rows]
     test_categories = [row["category"] for row in test_rows]
 
-    precision, recall, f1, abstain = _category_metrics_at_threshold(
+    precision, recall, f1, abstain = _multiclass_metrics_at_threshold(
         train_texts, train_categories, test_texts, test_categories, c=10, threshold=0.3
+    )
+
+    assert precision == pytest.approx(1.0)
+    assert recall == pytest.approx(1.0)
+    assert f1 == pytest.approx(1.0)
+    assert abstain == pytest.approx(0.0)
+
+
+def test_multiclass_metrics_at_threshold_computes_macro_averages_for_urgency():
+    # Same shape as the category case above, proving
+    # _multiclass_metrics_at_threshold is genuinely label-agnostic (it is
+    # reused, unmodified, for both sweeps -- see its own docstring) rather
+    # than coincidentally working for category and needing a copy for
+    # urgency.
+    rows = _fake_urgency_rows()
+    non_spam_rows = [row for row in rows if row["is_spam"] != "1"]
+    train_rows = non_spam_rows[:32]
+    test_rows = non_spam_rows[32:]
+    train_texts = [row["text"] for row in train_rows]
+    train_urgencies = [row["urgency"] for row in train_rows]
+    test_texts = [row["text"] for row in test_rows]
+    test_urgencies = [row["urgency"] for row in test_rows]
+
+    precision, recall, f1, abstain = _multiclass_metrics_at_threshold(
+        train_texts, train_urgencies, test_texts, test_urgencies, c=10, threshold=0.3
     )
 
     assert precision == pytest.approx(1.0)
@@ -284,7 +356,46 @@ def test_sweep_category_thresholds_excludes_spam_rows():
     assert results[0.3]["macro_f1"]  # ran without error, produced a result
 
 
-def test_main_prints_both_sweeps_by_default(tmp_path, capsys):
+def test_sweep_urgency_thresholds_has_one_value_per_seed_per_threshold():
+    rows = _fake_urgency_rows()
+    seeds = [1, 2, 3]
+    thresholds = [0.3, 0.6]
+
+    results = sweep_urgency_thresholds(rows, seeds, thresholds, test_size=0.3)
+
+    assert set(results.keys()) == set(thresholds)
+    for threshold in thresholds:
+        for metric in ("macro_precision", "macro_recall", "macro_f1", "abstain"):
+            assert len(results[threshold][metric]) == len(seeds)
+
+
+def test_sweep_urgency_thresholds_is_deterministic():
+    rows = _fake_urgency_rows()
+
+    first = sweep_urgency_thresholds(
+        rows, seeds=[1, 2], thresholds=[0.4], test_size=0.3
+    )
+    second = sweep_urgency_thresholds(
+        rows, seeds=[1, 2], thresholds=[0.4], test_size=0.3
+    )
+
+    assert first == second
+
+
+def test_sweep_urgency_thresholds_excludes_spam_rows():
+    rows = _fake_urgency_rows()
+
+    # Spam's urgency="1" placeholder would otherwise become a fifth,
+    # entirely bogus "urgency level" made of nothing but gibberish text --
+    # would raise (stratified_split's spam stratum has no real urgency
+    # value to stratify on here either) or silently pollute the label set
+    # if this exclusion were missing.
+    results = sweep_urgency_thresholds(rows, seeds=[1], thresholds=[0.3], test_size=0.3)
+
+    assert results[0.3]["macro_f1"]  # ran without error, produced a result
+
+
+def test_main_prints_all_three_sweeps_by_default(tmp_path, capsys):
     rows = _fake_full_dataset_rows()
     csv_path = tmp_path / "labeled.csv"
     _write_rows(csv_path, rows)
@@ -300,6 +411,8 @@ def test_main_prints_both_sweeps_by_default(tmp_path, capsys):
             "0.5",
             "--category-thresholds",
             "0.3",
+            "--urgency-thresholds",
+            "0.3",
         ]
     )
 
@@ -307,6 +420,7 @@ def test_main_prints_both_sweeps_by_default(tmp_path, capsys):
     assert exit_code == 0
     assert "Spam threshold sweep" in captured.out
     assert "Category threshold sweep" in captured.out
+    assert "Urgency threshold sweep" in captured.out
 
 
 def test_main_skip_spam_omits_spam_report(tmp_path, capsys):
@@ -323,6 +437,11 @@ def test_main_skip_spam_omits_spam_report(tmp_path, capsys):
             "--category-thresholds",
             "0.3",
             "--skip-spam",
+            # _fake_category_rows has only one category ("Altyapı" isn't
+            # even in it -- A/B/C), not one urgency level, so the urgency
+            # sweep itself would run fine here too; skipped anyway to keep
+            # this test scoped to exactly what --skip-spam claims to do.
+            "--skip-urgency",
         ]
     )
 
@@ -346,6 +465,10 @@ def test_main_skip_category_omits_category_report(tmp_path, capsys):
             "--spam-thresholds",
             "0.5",
             "--skip-category",
+            # _fake_spam_rows's non-spam rows are all urgency="3" -- a
+            # single class the urgency sweep's own C-selection fit would
+            # reject, unrelated to what --skip-category is testing here.
+            "--skip-urgency",
         ]
     )
 
@@ -353,3 +476,32 @@ def test_main_skip_category_omits_category_report(tmp_path, capsys):
     assert exit_code == 0
     assert "Spam threshold sweep" in captured.out
     assert "Category threshold sweep" not in captured.out
+
+
+def test_main_skip_urgency_omits_urgency_report(tmp_path, capsys):
+    rows = _fake_urgency_rows()
+    csv_path = tmp_path / "labeled.csv"
+    _write_rows(csv_path, rows)
+
+    exit_code = main(
+        [
+            "--input",
+            str(csv_path),
+            "--seeds",
+            "1",
+            "--urgency-thresholds",
+            "0.3",
+            "--skip-urgency",
+            # _fake_urgency_rows's non-spam rows are all category="Altyapı"
+            # -- a single class the category sweep's own C-selection fit
+            # would reject, unrelated to what --skip-urgency is testing
+            # here. Its 10 spam rows (well, one) are enough for the spam
+            # sweep not to need skipping too.
+            "--skip-category",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "Urgency threshold sweep" not in captured.out
+    assert "Spam threshold sweep" in captured.out

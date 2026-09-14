@@ -1,4 +1,5 @@
-"""Confidence-threshold selection for issue #20's TF-IDF classifiers (PR 5).
+"""Confidence-threshold selection for issue #20's TF-IDF classifiers
+(spam/category: PR 5; urgency: PR 6).
 
 Usage:
 
@@ -6,7 +7,7 @@ Usage:
 
 Measures, on repeated stratified splits of data/labeled_requests.csv, how
 TfidfClassifier's confidence_threshold trades off precision/recall/
-abstention for two different uses of the same label-agnostic class (see
+abstention for three different uses of the same label-agnostic class (see
 src/services/tfidf_classifier.py's module docstring):
 
   - category classification: the seven real categories, scored by macro
@@ -19,11 +20,20 @@ src/services/tfidf_classifier.py's module docstring):
     (a real complaint wrongly flagged as spam), which matters more here
     than for category classification: a citizen's request is silently
     dropped, not just misrouted to the wrong department.
+  - urgency classification: the urgency column ("2"-"5") handed to
+    TfidfClassifier the same way is_spam is -- priority scoring (issue #20
+    PR 6) classifies urgency rather than regressing it, because
+    data/categories.json's default_priority is already one of that same
+    small fixed set, not a continuous value a regression model would be
+    fitting against. Scored the same way as category (macro precision/
+    recall/F1), since both are multiclass, unlike spam's binary-specific
+    precision/recall/FPR.
 
 A single train/test split is too small a sample on this dataset (21-40 spam
-rows) to trust -- one wrong prediction swings precision/recall by 10-25
-points. Every number below is therefore a mean +/- population std over
-several stratified splits (--seeds), not a single split's result.
+rows, 12-22 per category/urgency-level) to trust -- one wrong prediction
+swings precision/recall by 10-25 points. Every number below is therefore a
+mean +/- population std over several stratified splits (--seeds), not a
+single split's result.
 
 TfidfClassifier's `C` is chosen the same way scripts/compare_classifiers.py
 chooses it: select_c carves a validation split out of each seed's training
@@ -37,6 +47,9 @@ production. The thresholds picked from a run of this script (spam: 0.8,
 category: 0.4) are recorded in src/services/tfidf_classifier.py's
 _DEFAULT_CONFIDENCE_THRESHOLD and src/services/hybrid_classification.py's
 _SPAM_CONFIDENCE_THRESHOLD -- see those modules for the full rationale.
+Urgency's threshold is not recorded anywhere yet: priority scoring has no
+production consumer of it until issue #20 PR 7 wires one up, so there is
+nothing yet for a chosen value to configure.
 """
 
 import argparse
@@ -57,6 +70,10 @@ _DEFAULT_INPUT = Path("data/labeled_requests.csv")
 _DEFAULT_SEEDS: List[int] = [1, 2, 3, 4, 5, 42, 100, 7, 13, 2024]
 _DEFAULT_SPAM_THRESHOLDS: List[float] = [0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
 _DEFAULT_CATEGORY_THRESHOLDS: List[float] = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+# Same candidate range as category's -- both are multiclass TF-IDF sweeps of
+# comparable class count (4 urgency levels vs. 7 categories), and there is
+# no prior reason to expect urgency's useful range to fall outside it.
+_DEFAULT_URGENCY_THRESHOLDS: List[float] = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
 _DEFAULT_TEST_SIZE = 0.2  # matches src/services/labeled_requests.py's split
 
 # Fixed reference point for select_c's own F1 scoring of C candidates,
@@ -127,21 +144,29 @@ def _spam_metrics_at_threshold(
     return precision, recall, fpr, abstention_rate
 
 
-def _category_metrics_at_threshold(
+def _multiclass_metrics_at_threshold(
     train_texts: List[str],
-    train_categories: List[str],
+    train_labels: List[str],
     test_texts: List[str],
-    test_categories: List[str],
+    test_labels: List[str],
     c: float,
     threshold: float,
 ) -> Tuple[float, float, float, float]:
     """(macro_precision, macro_recall, macro_f1, abstention_rate) across all
-    categories at one confidence threshold."""
+    labels at one confidence threshold -- shared by the category and urgency
+    sweeps below, unlike spam's own binary-specific helper (precision/recall/
+    FPR for one named class don't generalize past two labels). Named for
+    what it computes, not for category or urgency specifically: nothing in
+    it is aware of what the labels mean, only that they're TfidfClassifier's
+    predict_all() output scored against ground truth -- same
+    dataset-agnostic spirit as TfidfClassifier itself (see its module
+    docstring).
+    """
     classifier = TfidfClassifier(confidence_threshold=threshold, C=c).fit(
-        train_texts, train_categories
+        train_texts, train_labels
     )
     predictions = classifier.predict_all(test_texts)
-    metrics = RequestClassificationEvaluator.evaluate(test_categories, predictions)
+    metrics = RequestClassificationEvaluator.evaluate(test_labels, predictions)
     precisions = [class_metrics.precision for class_metrics in metrics.values()]
     recalls = [class_metrics.recall for class_metrics in metrics.values()]
     f1s = [class_metrics.f1 for class_metrics in metrics.values()]
@@ -222,8 +247,66 @@ def sweep_category_thresholds(
             train_texts, train_categories, _C_SELECTION_CONFIDENCE_THRESHOLD
         )
         for threshold in thresholds:
-            precision, recall, f1, abstain = _category_metrics_at_threshold(
+            precision, recall, f1, abstain = _multiclass_metrics_at_threshold(
                 train_texts, train_categories, test_texts, test_categories, c, threshold
+            )
+            results[threshold]["macro_precision"].append(precision)
+            results[threshold]["macro_recall"].append(recall)
+            results[threshold]["macro_f1"].append(f1)
+            results[threshold]["abstain"].append(abstain)
+    return results
+
+
+def sweep_urgency_thresholds(
+    rows: List[Dict[str, str]],
+    seeds: List[int],
+    thresholds: List[float],
+    test_size: float = _DEFAULT_TEST_SIZE,
+) -> Dict[float, _CategoryMetrics]:
+    """{threshold: {"macro_precision": [...], "macro_recall": [...],
+    "macro_f1": [...], "abstain": [...]}}, one value per seed in `seeds`.
+
+    For priority scoring (issue #20 PR 6): urgency is treated as a fourth
+    TfidfClassifier use (after category, spam), predicting the "2"/"3"/"4"/
+    "5" urgency label directly rather than a continuous score -- classified,
+    not regressed, because default_priority in data/categories.json is
+    already drawn from that same small fixed set, not a continuous scale a
+    regression model would be fitting against.
+
+    Spam rows are excluded, same as the category sweep: their urgency
+    column is a placeholder ("1", never a real class among "2"-"5"), not a
+    genuine label -- see data/labeled_requests.csv, where every is_spam=1
+    row carries urgency=1 alongside category="-". Reusing the exact
+    is_spam != "1" exclusion the category sweep already uses, rather than
+    filtering on urgency == "1" directly, keeps both sweeps' exclusion
+    reasoning the same ("spam rows carry no real label for this column"),
+    not coincidentally the same filter for two different reasons.
+    """
+    non_spam_rows = [row for row in rows if row["is_spam"] != "1"]
+    results: Dict[float, _CategoryMetrics] = {
+        threshold: {
+            "macro_precision": [],
+            "macro_recall": [],
+            "macro_f1": [],
+            "abstain": [],
+        }
+        for threshold in thresholds
+    }
+    for seed in seeds:
+        train_rows, test_rows = stratified_split(
+            non_spam_rows, test_size=test_size, seed=seed
+        )
+        train_texts = [row["text"] for row in train_rows]
+        train_urgencies = [row["urgency"] for row in train_rows]
+        test_texts = [row["text"] for row in test_rows]
+        test_urgencies = [row["urgency"] for row in test_rows]
+
+        c = _select_tfidf_c(
+            train_texts, train_urgencies, _C_SELECTION_CONFIDENCE_THRESHOLD
+        )
+        for threshold in thresholds:
+            precision, recall, f1, abstain = _multiclass_metrics_at_threshold(
+                train_texts, train_urgencies, test_texts, test_urgencies, c, threshold
             )
             results[threshold]["macro_precision"].append(precision)
             results[threshold]["macro_recall"].append(recall)
@@ -257,10 +340,16 @@ def print_spam_report(
         )
 
 
-def print_category_report(
-    results: Dict[float, _CategoryMetrics], thresholds: List[float]
+def _print_multiclass_report(
+    title: str, results: Dict[float, _CategoryMetrics], thresholds: List[float]
 ) -> None:
-    print("\nCategory threshold sweep (7-class, TfidfClassifier)")
+    """Shared by category and urgency -- both sweeps produce the exact same
+    {"macro_precision"/"macro_recall"/"macro_f1"/"abstain"} shape (see
+    _multiclass_metrics_at_threshold), so the report is the same table with
+    a different title, not two near-identical copies of the same print
+    loop.
+    """
+    print(f"\n{title}")
     header = f"{'thr':>5} |{'macro-F1':^17}|{'macro-P':^17}|{'macro-R':^17}|{'abstain-rate':^17}"
     print(header)
     print("-" * len(header))
@@ -277,6 +366,22 @@ def print_category_report(
         )
 
 
+def print_category_report(
+    results: Dict[float, _CategoryMetrics], thresholds: List[float]
+) -> None:
+    _print_multiclass_report(
+        "Category threshold sweep (7-class, TfidfClassifier)", results, thresholds
+    )
+
+
+def print_urgency_report(
+    results: Dict[float, _CategoryMetrics], thresholds: List[float]
+) -> None:
+    _print_multiclass_report(
+        "Urgency threshold sweep (4-class, TfidfClassifier)", results, thresholds
+    )
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=_DEFAULT_INPUT)
@@ -290,12 +395,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         nargs="+",
         default=_DEFAULT_CATEGORY_THRESHOLDS,
     )
+    parser.add_argument(
+        "--urgency-thresholds",
+        type=float,
+        nargs="+",
+        default=_DEFAULT_URGENCY_THRESHOLDS,
+    )
     parser.add_argument("--test-size", type=float, default=_DEFAULT_TEST_SIZE)
     parser.add_argument(
-        "--skip-spam", action="store_true", help="Only run the category sweep."
+        "--skip-spam",
+        action="store_true",
+        help="Skip the spam sweep, run the others.",
     )
     parser.add_argument(
-        "--skip-category", action="store_true", help="Only run the spam sweep."
+        "--skip-category",
+        action="store_true",
+        help="Skip the category sweep, run the others.",
+    )
+    parser.add_argument(
+        "--skip-urgency",
+        action="store_true",
+        help="Skip the urgency sweep, run the others.",
     )
     args = parser.parse_args(argv)
 
@@ -313,6 +433,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             rows, args.seeds, args.category_thresholds, args.test_size
         )
         print_category_report(category_results, args.category_thresholds)
+
+    if not args.skip_urgency:
+        urgency_results = sweep_urgency_thresholds(
+            rows, args.seeds, args.urgency_thresholds, args.test_size
+        )
+        print_urgency_report(urgency_results, args.urgency_thresholds)
 
     return 0
 
