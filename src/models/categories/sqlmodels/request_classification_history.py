@@ -21,6 +21,7 @@ class RequestClassificationHistoryBase(SQLModel):
     second_confidence: Optional[float] = None
     overridden_by_staff_id: Optional[str] = None
     overridden_by_administrator_id: Optional[str] = None
+    overridden_is_spam: Optional[bool] = None
     error_message: Optional[str] = None
 
 
@@ -43,17 +44,30 @@ class RequestClassificationHistory(
     src/tasks/categories/request.py's classify_request_task.
 
     classifier_name=OPERATOR rows record a human setting
-    Request.request_category_id directly (RequestCRUD.update_request), not
-    a model's output. This is deliberately not shaped like
-    RequestReviewStatusHistory/RequestResolutionStatusHistory/
-    RequestDepartmentAssignmentHistory's single-human-actor CHECK
-    constraint ("not both set", neither required): here the CHECK is
-    stricter and classifier_name-dependent -- an OPERATOR row must name
-    *exactly one* of overridden_by_staff_id/overridden_by_administrator_id
-    (it is a human's action), while a TFIDF/LLM/SYSTEM row must name
-    *neither* (a model's output, or the pipeline itself failing, is
-    nobody's action). A classification event is a different kind of fact
-    than a status transition, not a variant of the same one.
+    Request.request_category_id and/or Request.is_spam directly
+    (RequestCRUD.update_request), not a model's output. This is
+    deliberately not shaped like RequestReviewStatusHistory/
+    RequestResolutionStatusHistory/RequestDepartmentAssignmentHistory's
+    single-human-actor CHECK constraint ("not both set", neither required):
+    here the CHECK is stricter and classifier_name-dependent -- an OPERATOR
+    row must name *exactly one* of
+    overridden_by_staff_id/overridden_by_administrator_id (it is a human's
+    action), while a TFIDF/LLM/SPAM_TFIDF/SYSTEM row must name *neither* (a
+    model's output, or the pipeline itself failing, is nobody's action). A
+    classification event is a different kind of fact than a status
+    transition, not a variant of the same one.
+
+    `overridden_is_spam` is the OPERATOR-only counterpart to
+    `predicted_category_id`: a human correcting Request.is_spam leaves a
+    trace here the same way correcting request_category_id does, rather
+    than the two kinds of correction needing separate classifier_name
+    values (a "SPAM_OPERATOR" alongside "OPERATOR"). Keeping both possible
+    on the one OPERATOR row also means a future PATCH that corrects both
+    category and spam status at once could, in principle, be recorded as a
+    single row instead of two -- update_request does not do that today (it
+    still writes one insert per corrected field, matching how
+    department_id and request_category_id are already two separate
+    inserts), but the schema does not rule it out.
     """
 
     # The literal here is 'OPERATOR', ClassifierName.OPERATOR's member
@@ -114,6 +128,9 @@ class RequestClassificationHistory(
             index=True,
         ),
     )
+    # No index, same as Request.is_spam/is_suspicious/is_anonymous: this is
+    # only ever read alongside a request_id filter, which already has one.
+    overridden_is_spam: Optional[bool] = Field(default=None, nullable=True)
     error_message: Optional[str] = Field(default=None, max_length=1000, nullable=True)
 
     request: "Request" = Relationship(

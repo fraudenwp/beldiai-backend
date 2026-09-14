@@ -164,6 +164,7 @@ class RequestCRUD:
         review_status: Optional[ReviewStatus] = None,
         resolution_status: Optional[ResolutionStatus] = None,
         unclassified: Optional[bool] = None,
+        is_spam: Optional[bool] = None,
     ) -> RequestsResponse:
         """Page through requests, optionally narrowed by any of the filters.
 
@@ -178,6 +179,12 @@ class RequestCRUD:
         category and one specific category) are rejected by the controller
         before this is ever called, so this only applies the filter it was
         given.
+
+        `is_spam` follows the same `Optional[bool]` shape as the other exact-
+        match filters below (`is_spam=False` is a real, meaningful query --
+        "show me only the requests nobody flagged" -- not "don't filter", so
+        it belongs in `supplied` alongside them rather than getting
+        `unclassified`'s True-only special case).
         """
         supplied = {
             Request.department_id: department_id,
@@ -185,6 +192,7 @@ class RequestCRUD:
             Request.request_type_id: request_type_id,
             Request.review_status: review_status,
             Request.resolution_status: resolution_status,
+            Request.is_spam: is_spam,
         }
         conditions = [Request.deleted_at.is_(None)]
         conditions += await RequestCRUD._visibility_conditions(current_user, db)
@@ -225,6 +233,16 @@ class RequestCRUD:
         Depends). Staff may only touch their own department's requests --
         that scope is folded into the WHERE clause so an out-of-scope id
         behaves exactly like a missing one.
+
+        request_category_id and is_spam are both plain columns on `payload`
+        as far as the UPDATE itself is concerned, but each also gets its own
+        RequestClassificationHistory(classifier_name=OPERATOR) row below when
+        it actually changes -- a human correcting either is a classification
+        event, not just a field edit, and worth its own audit trail entry
+        the same way a department reassignment gets one. Before this,
+        is_spam had no such row at all: it has been PATCH-able since
+        RequestUpdate gained the field, silently, with no way to tell a
+        pipeline verdict apart from a later human correction.
         """
         payload = data.model_dump(exclude_unset=True)
         changed_by = {
@@ -296,6 +314,27 @@ class RequestCRUD:
                     request_id=request_id,
                     classifier_name=ClassifierName.OPERATOR,
                     predicted_category_id=payload["request_category_id"],
+                    overridden_by_staff_id=changed_by_staff_id,
+                    overridden_by_administrator_id=changed_by_administrator_id,
+                )
+            )
+
+        if "is_spam" in payload and payload["is_spam"] != previous.is_spam:
+            # Same reasoning as request_category_id just above -- a human
+            # correcting Request.is_spam is a classification event, not a
+            # plain field update, and until now this branch simply did not
+            # exist: is_spam has been PATCH-able since RequestUpdate first
+            # gained the field, with no audit trail at all. Unlike
+            # request_category_id there is no "is not None" guard here --
+            # is_spam is a plain bool, so `"is_spam" in payload` (this
+            # endpoint uses exclude_unset=True) already means a real
+            # True/False value was supplied, never a null "clear" state to
+            # skip logging for.
+            await db.execute(
+                insert(RequestClassificationHistory).values(
+                    request_id=request_id,
+                    classifier_name=ClassifierName.OPERATOR,
+                    overridden_is_spam=payload["is_spam"],
                     overridden_by_staff_id=changed_by_staff_id,
                     overridden_by_administrator_id=changed_by_administrator_id,
                 )

@@ -267,6 +267,105 @@ async def test_update_request_records_new_override_when_category_reassigned(
 
 
 # ---------------------------------------------------------------------------
+# is_spam corrections -- mirrors the request_category_id tests above. Before
+# this, is_spam had been PATCH-able (RequestUpdate.is_spam) with no audit
+# trail at all: this closes that gap the same way request_category_id's own
+# gap was already closed, reusing OPERATOR + a new overridden_is_spam column
+# rather than inventing a second classifier_name for "a human corrected
+# spam status" (see the model docstring for why).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_update_request_records_operator_override_when_is_spam_changes(
+    db_session: AsyncSession,
+    request_row: Request,
+    administrator: Administrator,
+):
+    admin = CurrentUser(id=administrator.id, role=Role.ADMINISTRATOR)
+
+    await RequestCRUD.update_request(
+        request_row.id,
+        RequestUpdate(is_spam=True),
+        db_session,
+        admin,
+        changed_by_administrator_id=admin.id,
+    )
+
+    result = await db_session.execute(
+        select(RequestClassificationHistory).where(
+            RequestClassificationHistory.request_id == request_row.id
+        )
+    )
+    rows = result.scalars().all()
+    assert len(rows) == 1
+    assert rows[0].classifier_name == ClassifierName.OPERATOR
+    assert rows[0].overridden_is_spam is True
+    assert rows[0].predicted_category_id is None
+    assert rows[0].overridden_by_administrator_id == admin.id
+    assert rows[0].overridden_by_staff_id is None
+
+
+@pytest.mark.asyncio
+async def test_update_request_does_not_record_when_is_spam_unchanged(
+    db_session: AsyncSession,
+    request_row: Request,
+    administrator: Administrator,
+):
+    admin = CurrentUser(id=administrator.id, role=Role.ADMINISTRATOR)
+    # request_row.is_spam is already False by default -- explicitly setting
+    # it to the same value must not log a no-op correction.
+    await RequestCRUD.update_request(
+        request_row.id,
+        RequestUpdate(is_spam=False),
+        db_session,
+        admin,
+        changed_by_administrator_id=admin.id,
+    )
+
+    result = await db_session.execute(
+        select(RequestClassificationHistory).where(
+            RequestClassificationHistory.request_id == request_row.id
+        )
+    )
+    assert result.scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_update_request_records_reverting_is_spam_to_false(
+    db_session: AsyncSession,
+    request_row: Request,
+    administrator: Administrator,
+):
+    """False is a real, loggable correction (e.g. an operator clearing a
+    pipeline false positive) -- not a null "unset" state to skip the way
+    request_category_id=None is skipped. Flipping True -> False must record
+    its own row, not be treated as nothing happened.
+    """
+    admin = CurrentUser(id=administrator.id, role=Role.ADMINISTRATOR)
+    request_row.is_spam = True
+    db_session.add(request_row)
+    await db_session.flush()
+
+    await RequestCRUD.update_request(
+        request_row.id,
+        RequestUpdate(is_spam=False),
+        db_session,
+        admin,
+        changed_by_administrator_id=admin.id,
+    )
+
+    result = await db_session.execute(
+        select(RequestClassificationHistory).where(
+            RequestClassificationHistory.request_id == request_row.id
+        )
+    )
+    rows = result.scalars().all()
+    assert len(rows) == 1
+    assert rows[0].overridden_is_spam is False
+
+
+# ---------------------------------------------------------------------------
 # ck_classification_history_operator_actor: DB-level enforcement
 # ---------------------------------------------------------------------------
 
@@ -328,4 +427,69 @@ async def test_system_row_with_an_actor_is_rejected_by_db(
             db=db_session,
             error_message="boom",
             overridden_by_staff_id=department_staff.id,
+        )
+
+
+# ---------------------------------------------------------------------------
+# ck_classification_history_operator_actor + overridden_is_spam: the
+# constraint's SQL only ever references classifier_name and the two
+# overridden_by_* columns (see the model's __table_args__) -- it was written
+# before overridden_is_spam existed and never needed updating for it, since
+# it has no opinion on *what* an OPERATOR row corrected, only on *who* is
+# named as having done it. These tests are what prove that reasoning still
+# holds now that a second content column exists, not just documentation of
+# it.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_operator_row_with_is_spam_and_one_actor_is_accepted_by_db(
+    db_session: AsyncSession, request_row: Request, administrator: Administrator
+):
+    response = await RequestClassificationHistoryCRUD.record(
+        request_id=request_row.id,
+        classifier_name=ClassifierName.OPERATOR,
+        db=db_session,
+        overridden_is_spam=True,
+        overridden_by_administrator_id=administrator.id,
+    )
+    assert response.overridden_is_spam is True
+    assert response.predicted_category_id is None
+
+
+@pytest.mark.asyncio
+async def test_operator_row_with_is_spam_but_no_actor_is_rejected_by_db(
+    db_session: AsyncSession, request_row: Request
+):
+    # Same violation as test_operator_row_with_no_actor_is_rejected_by_db,
+    # just triggered via overridden_is_spam instead of
+    # predicted_category_id -- the constraint does not care which content
+    # column is set, only that classifier_name=OPERATOR always needs an
+    # actor.
+    with pytest.raises(IntegrityError):
+        await RequestClassificationHistoryCRUD.record(
+            request_id=request_row.id,
+            classifier_name=ClassifierName.OPERATOR,
+            db=db_session,
+            overridden_is_spam=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_tfidf_row_with_overridden_is_spam_set_is_rejected_by_db(
+    db_session: AsyncSession, request_row: Request, administrator: Administrator
+):
+    # overridden_is_spam is otherwise unconstrained (like
+    # predicted_category_id, it's just a nullable content column), but a
+    # non-OPERATOR row naming an actor is still rejected regardless of which
+    # content column carries the value -- confirms the constraint's
+    # classifier_name != 'OPERATOR' branch didn't quietly stop applying.
+    with pytest.raises(IntegrityError):
+        await RequestClassificationHistoryCRUD.record(
+            request_id=request_row.id,
+            classifier_name=ClassifierName.TFIDF,
+            db=db_session,
+            confidence=0.5,
+            overridden_is_spam=True,
+            overridden_by_administrator_id=administrator.id,
         )
