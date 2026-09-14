@@ -12,9 +12,10 @@ RequestClassificationEvaluator, and prints their per-category
 support/precision/recall/f1/abstained side by side plus each classifier's
 overall abstention rate.
 
-TfidfClassifier's `C` is chosen here, not hardcoded: _select_tfidf_c carves a
-validation split out of the training set (via stratified_split, the same
-function scripts/split_labeled_requests.py uses) and picks whichever
+TfidfClassifier's `C` is chosen here, not hardcoded: _select_tfidf_c (an
+alias for src/services/tfidf_classifier.py's select_c -- shared with
+HybridClassificationService's production fit, see that module's docstring)
+carves a validation split out of the training set and picks whichever
 candidate scores best there. The test set is never touched while choosing
 `C` -- tuning a hyperparameter against the same data the final comparison is
 reported on would make that comparison's numbers meaningless.
@@ -75,6 +76,7 @@ from src.services.request_classification import (
 )
 from src.services.rule_based_classifier import RuleBasedClassifier
 from src.services.tfidf_classifier import TfidfClassifier
+from src.services.tfidf_classifier import select_c as _select_tfidf_c
 
 _DEFAULT_TRAIN = Path("data/labeled_requests_train.csv")
 _DEFAULT_TEST = Path("data/labeled_requests_test.csv")
@@ -87,12 +89,6 @@ _DEFAULT_LLM_CONFIDENCE_THRESHOLD = 0.7
 # at a different model.
 _HAIKU_INPUT_PRICE_PER_MILLION = 1.00
 _HAIKU_OUTPUT_PRICE_PER_MILLION = 5.00
-
-# Candidates for TfidfClassifier's C, picked by _select_tfidf_c on a
-# validation split -- see the module docstring.
-_TFIDF_C_CANDIDATES: List[float] = [1, 5, 10, 30, 100]
-_VALIDATION_SIZE = 0.2
-_VALIDATION_SEED = 42
 
 # --multi-seed defaults: the full (pre-split) dataset, and enough distinct
 # seeds to distinguish a fluke split from a consistent result without
@@ -149,44 +145,6 @@ def _macro_f1(metrics: Dict[str, ClassMetrics]) -> float:
     return sum(category_metrics.f1 for category_metrics in metrics.values()) / len(
         metrics
     )
-
-
-def _select_tfidf_c(
-    train_texts: List[str],
-    train_categories: List[str],
-    confidence_threshold: float,
-    candidates: List[float] = _TFIDF_C_CANDIDATES,
-) -> float:
-    """Pick TfidfClassifier's `C` by macro-F1 on a validation split carved
-    out of the training set. The test set plays no part in this -- see the
-    module docstring.
-    """
-    rows = [
-        {"text": text, "category": category, "is_spam": "0"}
-        for text, category in zip(train_texts, train_categories)
-    ]
-    sub_train_rows, validation_rows = stratified_split(
-        rows, test_size=_VALIDATION_SIZE, seed=_VALIDATION_SEED
-    )
-    sub_train_texts = [row["text"] for row in sub_train_rows]
-    sub_train_categories = [row["category"] for row in sub_train_rows]
-    validation_texts = [row["text"] for row in validation_rows]
-    validation_categories = [row["category"] for row in validation_rows]
-
-    best_c = candidates[0]
-    best_score = -1.0
-    for c in candidates:
-        classifier = TfidfClassifier(
-            confidence_threshold=confidence_threshold, C=c
-        ).fit(sub_train_texts, sub_train_categories)
-        predictions = classifier.predict_all(validation_texts)
-        score = _macro_f1(
-            RequestClassificationEvaluator.evaluate(validation_categories, predictions)
-        )
-        if score > best_score:
-            best_score = score
-            best_c = c
-    return best_c
 
 
 @dataclass(frozen=True)

@@ -204,6 +204,105 @@ def test_predict_returns_category_when_clear_favorite_over_second_candidate():
     assert classifier.predict("Yolda büyük bir çukur var.") == "Altyapı"
 
 
+def test_classify_reports_full_detail_when_accepted():
+    classifier = _classifier(
+        _json_response(
+            "Altyapı", 0.9, second_category="Temizlik", second_confidence=0.3
+        )
+    )
+
+    detail = classifier.classify("Yolda büyük bir çukur var.")
+
+    assert detail.accepted is True
+    assert detail.category == "Altyapı"
+    assert detail.confidence == 0.9
+    assert detail.second_category == "Temizlik"
+    assert detail.second_confidence == 0.3
+
+
+def test_classify_reports_category_and_confidence_even_when_margin_abstains():
+    # accepted=False (predict() would return None here), but category and
+    # both confidences are still populated -- exactly the "why did this
+    # abstain" detail predict() throws away.
+    classifier = _classifier(
+        _json_response(
+            "Altyapı", 0.85, second_category="Temizlik", second_confidence=0.78
+        )
+    )
+
+    detail = classifier.classify("Sokakta bir şey bozuk.")
+
+    assert detail.accepted is False
+    assert detail.category == "Altyapı"
+    assert detail.confidence == 0.85
+    assert detail.second_category == "Temizlik"
+    assert detail.second_confidence == 0.78
+
+
+def test_classify_reports_category_even_below_confidence_threshold():
+    classifier = _classifier(_json_response("Altyapı", 0.5))
+
+    detail = classifier.classify("Belirsiz bir talep.")
+
+    assert detail.accepted is False
+    assert detail.category == "Altyapı"
+    assert detail.confidence == 0.5
+
+
+def test_classify_collapses_out_of_scope_to_no_category():
+    classifier = _classifier(_json_response(_OUT_OF_SCOPE, 0.99))
+
+    detail = classifier.classify("Mahalledeki internet çok yavaş.")
+
+    assert detail.accepted is False
+    assert detail.category is None
+    assert detail.confidence is None
+
+
+def test_classify_collapses_no_second_candidate_to_none():
+    classifier = _classifier(
+        _json_response(
+            "Altyapı", 0.9, second_category=_NO_SECOND_CANDIDATE, second_confidence=0.89
+        )
+    )
+
+    detail = classifier.classify("Yolda büyük bir çukur var.")
+
+    assert detail.second_category is None
+    assert detail.second_confidence is None
+
+
+def test_classify_reports_no_detail_on_api_error():
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    classifier = _classifier(_raising(anthropic.APIConnectionError(request=request)))
+
+    detail = classifier.classify("Herhangi bir talep.")
+
+    assert detail.accepted is False
+    assert detail.category is None
+    assert detail.confidence is None
+
+
+def test_classify_all_matches_classify_per_text():
+    classifier = _classifier(_json_response("Ulaşım", 0.9))
+    texts = ["Otobüs durağı hasarlı.", "Trafik lambası çalışmıyor."]
+
+    details = classifier.classify_all(texts)
+
+    assert details == [classifier.classify(text) for text in texts]
+
+
+def test_predict_all_still_matches_classify_based_accept_contract():
+    classifier = _classifier(
+        _json_response(
+            "Altyapı", 0.85, second_category="Temizlik", second_confidence=0.78
+        )
+    )
+
+    assert classifier.predict("Sokakta bir şey bozuk.") is None
+    assert classifier.classify("Sokakta bir şey bozuk.").category == "Altyapı"
+
+
 def test_no_second_candidate_skips_the_margin_check():
     # _NO_SECOND_CANDIDATE ("YOK") means the model found no plausible
     # runner-up -- the margin check must not fire even if second_confidence
@@ -539,3 +638,18 @@ def test_predict_abstains_on_out_of_scope_request_against_real_api():
     )
 
     assert prediction is None
+
+
+def test_default_client_uses_explicit_timeout_and_retries(monkeypatch):
+    # Left at the SDK defaults (10 minutes, 2 retries), one call could take
+    # far longer than a classification should; both are set from env instead.
+    from src.constants.env import (
+        ANTHROPIC_MAX_RETRIES,
+        ANTHROPIC_REQUEST_TIMEOUT_SECONDS,
+    )
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    classifier = LLMClassifier(categories=["Altyapı"])
+
+    assert classifier._client.max_retries == ANTHROPIC_MAX_RETRIES
+    assert classifier._client.timeout == ANTHROPIC_REQUEST_TIMEOUT_SECONDS

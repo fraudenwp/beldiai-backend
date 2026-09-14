@@ -71,6 +71,7 @@ import anthropic
 
 from src.constants.env import (
     ANTHROPIC_CLASSIFIER_MODEL,
+    ANTHROPIC_MAX_RETRIES,
     ANTHROPIC_REQUEST_TIMEOUT_SECONDS,
 )
 
@@ -175,6 +176,35 @@ def _response_text(message: "anthropic.types.Message") -> Optional[str]:
 
 
 @dataclass(frozen=True)
+class LLMClassificationDetail:
+    """Everything one classification attempt actually got back from the
+    model, before the abstain decision collapses it to predict()'s plain
+    Optional[str]. `accepted` is predict()'s answer to "should this be
+    trusted" -- when False, `category`/`confidence` may still be populated
+    (the model's top guess, just not good enough), which is exactly the
+    "why did this abstain" detail HybridClassificationService's audit trail
+    (RequestClassificationHistory) wants to keep. `category` is never the
+    _OUT_OF_SCOPE sentinel or _NO_SECOND_CANDIDATE -- callers never need to
+    know those internal markers exist; both collapse to None here.
+    """
+
+    accepted: bool
+    category: Optional[str]
+    confidence: Optional[float]
+    second_category: Optional[str]
+    second_confidence: Optional[float]
+
+
+_ABSTAIN_DETAIL = LLMClassificationDetail(
+    accepted=False,
+    category=None,
+    confidence=None,
+    second_category=None,
+    second_confidence=None,
+)
+
+
+@dataclass(frozen=True)
 class LLMUsage:
     """Token spend LLMClassifier has actually incurred so far, accumulated as
     a side effect of predict()/predict_all() and read back afterwards via
@@ -191,17 +221,36 @@ class LLMClassifier:
     """Predicts a request's category via the Claude API.
 
     predict()/predict_all() return None (abstain) -- never raise -- when:
-    the API call fails for any reason (network, timeout, rate limit, auth,
-    5xx -- anything anthropic.APIError covers); the response has no text
-    block; the text isn't valid JSON (structured outputs makes this rare,
-    but a refusal can still produce a non-conforming response -- see the
-    module docstring); the JSON is missing any of the four expected fields;
-    the model says the request is out of scope (_OUT_OF_SCOPE); `confidence`
-    is below confidence_threshold; or the top two candidates are too close
-    together (confidence - second_confidence < min_confidence_margin --
-    see the module docstring's "Confidence calibration" section). This
-    mirrors RequestClassificationEvaluator's abstain handling and
-    RuleBasedClassifier / TfidfClassifier's predict() contract.
+    the API call fails for a reason anthropic.APIError covers (network,
+    timeout, rate limit, a 401/403 the server actually returned, 5xx); the
+    response has no text block; the text isn't valid JSON (structured
+    outputs makes this rare, but a refusal can still produce a
+    non-conforming response -- see the module docstring); the JSON is
+    missing any of the four expected fields; the model says the request is
+    out of scope (_OUT_OF_SCOPE); `confidence` is below confidence_threshold;
+    or the top two candidates are too close together (confidence -
+    second_confidence < min_confidence_margin -- see the module docstring's
+    "Confidence calibration" section). This mirrors
+    RequestClassificationEvaluator's abstain handling and RuleBasedClassifier
+    / TfidfClassifier's predict() contract.
+
+    Not every auth-shaped failure is actually an anthropic.APIError, though:
+    a missing/unresolvable ANTHROPIC_API_KEY makes the SDK raise a plain
+    TypeError while building request headers, before any request reaches the
+    network -- outside the anthropic.APIError hierarchy entirely, so
+    _classify_one's `except anthropic.APIError` does not catch it and it
+    propagates out of predict()/classify() instead of abstaining. In
+    practice this is still caught -- one layer up, by
+    classify_request_task's own broad `except Exception` (see
+    src/tasks/categories/request.py) -- which records it as a SYSTEM history
+    row and leaves the request open for manual triage, same end result as an
+    abstain. That safety net is what actually saves this case, not a
+    documented part of this class's own abstain contract.
+
+    classify()/classify_all() return the fuller LLMClassificationDetail
+    behind that decision instead -- including a category/confidence that
+    didn't clear the bar -- for a caller that needs to know *why* a request
+    abstained, not just that it did (see HybridClassificationService).
     """
 
     def __init__(
@@ -212,17 +261,21 @@ class LLMClassifier:
         min_confidence_margin: float = _DEFAULT_MIN_CONFIDENCE_MARGIN,
         categories: Optional[List[str]] = None,
     ) -> None:
-        # anthropic.Anthropic() with no args resolves ANTHROPIC_API_KEY from
-        # the environment itself -- only constructed when no client is
-        # injected, so tests never need a real key. An explicit timeout
-        # replaces the SDK's 10-minute default (plus automatic retries),
-        # which could otherwise tie up a Taskiq worker far longer than a
-        # classification call should ever take -- see
-        # ANTHROPIC_REQUEST_TIMEOUT_SECONDS in src/constants/env.py.
+        # anthropic.Anthropic() resolves ANTHROPIC_API_KEY from the environment
+        # itself -- only constructed when no client is injected, so tests never
+        # need a real key. Timeout and retries are both set explicitly instead
+        # of left at the SDK's defaults (10 minutes, 2 retries): together they
+        # bound one call at timeout x (retries + 1) plus backoff -- see
+        # src/constants/env.py. The client is synchronous;
+        # HybridClassificationService runs classify() in a worker thread, so
+        # that wait holds one task rather than the worker's event loop.
         self._client = (
             client
             if client is not None
-            else anthropic.Anthropic(timeout=ANTHROPIC_REQUEST_TIMEOUT_SECONDS)
+            else anthropic.Anthropic(
+                timeout=ANTHROPIC_REQUEST_TIMEOUT_SECONDS,
+                max_retries=ANTHROPIC_MAX_RETRIES,
+            )
         )
         self._model = model or ANTHROPIC_CLASSIFIER_MODEL
         self._confidence_threshold = confidence_threshold
@@ -238,7 +291,21 @@ class LLMClassifier:
         return self.predict_all([text])[0]
 
     def predict_all(self, texts: List[str]) -> List[Optional[str]]:
-        return [self._predict_one(text) for text in texts]
+        return [
+            detail.category if detail.accepted else None
+            for detail in self.classify_all(texts)
+        ]
+
+    def classify(self, text: str) -> LLMClassificationDetail:
+        """The full detail behind one prediction -- see
+        LLMClassificationDetail. predict()/predict_all() are a thin
+        `.category if .accepted else None` view over this for callers that
+        only want the plain abstain-or-category contract.
+        """
+        return self._classify_one(text)
+
+    def classify_all(self, texts: List[str]) -> List[LLMClassificationDetail]:
+        return [self._classify_one(text) for text in texts]
 
     def usage_summary(self) -> LLMUsage:
         """Token spend across every predict()/predict_all() call so far --
@@ -252,7 +319,7 @@ class LLMClassifier:
             output_tokens=self._output_tokens,
         )
 
-    def _predict_one(self, text: str) -> Optional[str]:
+    def _classify_one(self, text: str) -> LLMClassificationDetail:
         try:
             response = self._client.messages.create(
                 model=self._model,
@@ -264,13 +331,13 @@ class LLMClassifier:
                 },
             )
         except anthropic.APIError:
-            return None
+            return _ABSTAIN_DETAIL
 
         self._record_usage(response)
 
         raw_text = _response_text(response)
         if raw_text is None:
-            return None
+            return _ABSTAIN_DETAIL
 
         try:
             parsed = json.loads(raw_text)
@@ -279,25 +346,50 @@ class LLMClassifier:
             second_category = parsed["second_category"]
             second_confidence = float(parsed["second_confidence"])
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-            return None
+            return _ABSTAIN_DETAIL
 
         if category == _OUT_OF_SCOPE:
-            return None
+            return _ABSTAIN_DETAIL
+
+        reported_second_category = (
+            second_category if second_category != _NO_SECOND_CANDIDATE else None
+        )
+        reported_second_confidence = (
+            second_confidence if reported_second_category is not None else None
+        )
 
         if category not in self._categories or confidence < self._confidence_threshold:
-            return None
+            return LLMClassificationDetail(
+                accepted=False,
+                category=category if category in self._categories else None,
+                confidence=confidence,
+                second_category=reported_second_category,
+                second_confidence=reported_second_confidence,
+            )
 
         # A close race with the runner-up is itself evidence of ambiguity,
         # even though the top confidence alone cleared the threshold above
         # -- see the module docstring's "Confidence calibration" section
         # (and its "Known limitation" for what this does NOT distinguish).
         if (
-            second_category != _NO_SECOND_CANDIDATE
+            reported_second_category is not None
             and confidence - second_confidence < self._min_confidence_margin
         ):
-            return None
+            return LLMClassificationDetail(
+                accepted=False,
+                category=category,
+                confidence=confidence,
+                second_category=reported_second_category,
+                second_confidence=reported_second_confidence,
+            )
 
-        return category
+        return LLMClassificationDetail(
+            accepted=True,
+            category=category,
+            confidence=confidence,
+            second_category=reported_second_category,
+            second_confidence=reported_second_confidence,
+        )
 
     def _record_usage(self, response: "anthropic.types.Message") -> None:
         usage = getattr(response, "usage", None)

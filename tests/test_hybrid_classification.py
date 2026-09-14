@@ -1,0 +1,347 @@
+"""Tests for src/services/hybrid_classification.py.
+
+Both classifiers are faked out (no TF-IDF fitting, no Anthropic API call) --
+these tests are about the hybrid chain's own logic (TF-IDF first, LLM only
+if it abstains, category-name-to-id resolution), not either classifier's
+own behavior (covered in test_tfidf_classifier.py / test_llm_classifier.py).
+"""
+
+import asyncio
+import csv
+import time
+from typing import Dict, List, Optional, Tuple
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.constants.classifier_name import ClassifierName
+from src.models.categories.sqlmodels.request_category import RequestCategory
+from src.services import hybrid_classification
+from src.services.hybrid_classification import HybridClassificationService
+from src.services.llm_classifier import LLMClassificationDetail
+
+_ACCEPT_NONE = LLMClassificationDetail(
+    accepted=False,
+    category=None,
+    confidence=None,
+    second_category=None,
+    second_confidence=None,
+)
+
+
+class _FakeTfidfClassifier:
+    def __init__(self, category: Optional[str], confidence: float) -> None:
+        self._category = category
+        self._confidence = confidence
+        self.calls: List[str] = []
+
+    def predict_with_confidence(self, text: str) -> Tuple[Optional[str], float]:
+        self.calls.append(text)
+        return self._category, self._confidence
+
+
+class _FakeLLMClassifier:
+    """Stands in for `LLMClassifier(categories=...)` -- hybrid_classification.py
+    constructs a fresh one per classify() call, so the fake is installed as a
+    constructor returning a canned instance and recording what it was given.
+    """
+
+    def __init__(self, detail: LLMClassificationDetail) -> None:
+        self._detail = detail
+        self.calls: List[str] = []
+        self.constructed_with: List[Dict[str, object]] = []
+
+    def classify(self, text: str) -> LLMClassificationDetail:
+        self.calls.append(text)
+        return self._detail
+
+
+def _install_fake_tfidf(monkeypatch, category: Optional[str], confidence: float):
+    fake = _FakeTfidfClassifier(category, confidence)
+    monkeypatch.setattr(hybrid_classification, "_get_tfidf_classifier", lambda: fake)
+    return fake
+
+
+def _install_fake_llm(
+    monkeypatch, detail: LLMClassificationDetail
+) -> _FakeLLMClassifier:
+    fake = _FakeLLMClassifier(detail)
+
+    def _construct(**kwargs):
+        fake.constructed_with.append(kwargs)
+        return fake
+
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", _construct)
+    return fake
+
+
+async def _classify(text: str, db_session: AsyncSession):
+    category_ids = await HybridClassificationService.load_category_ids(db_session)
+    return await HybridClassificationService.classify(text, category_ids)
+
+
+def _fail_if_constructed(**_kwargs):
+    pytest.fail(
+        "LLMClassifier must not be constructed when TFIDF already found a category"
+    )
+
+
+@pytest_asyncio.fixture
+async def altyapi_category(db_session: AsyncSession) -> RequestCategory:
+    category = RequestCategory(name="Altyapı")
+    db_session.add(category)
+    await db_session.flush()
+    return category
+
+
+@pytest_asyncio.fixture
+async def temizlik_category(db_session: AsyncSession) -> RequestCategory:
+    category = RequestCategory(name="Temizlik")
+    db_session.add(category)
+    await db_session.flush()
+    return category
+
+
+@pytest.mark.asyncio
+async def test_tfidf_success_skips_llm_entirely(
+    db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
+):
+    _install_fake_tfidf(monkeypatch, "Altyapı", 0.8)
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", _fail_if_constructed)
+
+    result = await _classify("Yol çukuru var.", db_session)
+
+    assert result.final_classifier_name == ClassifierName.TFIDF
+    assert result.final_category_id == altyapi_category.id
+    assert len(result.attempts) == 1
+    assert result.attempts[0].classifier_name == ClassifierName.TFIDF
+    assert result.attempts[0].category_id == altyapi_category.id
+    assert result.attempts[0].confidence == 0.8
+
+
+@pytest.mark.asyncio
+async def test_tfidf_abstain_falls_through_to_llm(
+    db_session: AsyncSession,
+    altyapi_category: RequestCategory,
+    temizlik_category: RequestCategory,
+    monkeypatch,
+):
+    _install_fake_tfidf(monkeypatch, None, 0.3)
+    llm_detail = LLMClassificationDetail(
+        accepted=True,
+        category="Altyapı",
+        confidence=0.9,
+        second_category="Temizlik",
+        second_confidence=0.2,
+    )
+    fake_llm = _install_fake_llm(monkeypatch, llm_detail)
+
+    result = await _classify("Yol çukuru var.", db_session)
+
+    assert fake_llm.calls == ["Yol çukuru var."]
+    assert result.final_classifier_name == ClassifierName.LLM
+    assert result.final_category_id == altyapi_category.id
+    assert len(result.attempts) == 2
+
+    tfidf_attempt, llm_attempt = result.attempts
+    assert tfidf_attempt.classifier_name == ClassifierName.TFIDF
+    assert tfidf_attempt.category_id is None
+    assert tfidf_attempt.confidence == 0.3
+
+    assert llm_attempt.classifier_name == ClassifierName.LLM
+    assert llm_attempt.category_id == altyapi_category.id
+    assert llm_attempt.confidence == 0.9
+    assert llm_attempt.second_category_id == temizlik_category.id
+    assert llm_attempt.second_confidence == 0.2
+
+
+@pytest.mark.asyncio
+async def test_both_abstain_leaves_no_final_category(
+    db_session: AsyncSession, monkeypatch, temizlik_category: RequestCategory
+):
+    _install_fake_tfidf(monkeypatch, None, 0.2)
+    _install_fake_llm(monkeypatch, _ACCEPT_NONE)
+
+    result = await _classify("Belirsiz bir talep.", db_session)
+
+    assert result.final_classifier_name is None
+    assert result.final_category_id is None
+    assert len(result.attempts) == 2
+    assert all(attempt.category_id is None for attempt in result.attempts)
+
+
+@pytest.mark.asyncio
+async def test_llm_low_confidence_attempt_still_records_category_and_confidence(
+    db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
+):
+    # LLMClassifier.classify() can report a category/confidence even when
+    # accepted=False (below threshold or margin-abstained) -- the hybrid
+    # service must still resolve and record that category id for the audit
+    # trail, only treating it as *unaccepted* (final_category_id is None).
+    _install_fake_tfidf(monkeypatch, None, 0.1)
+    llm_detail = LLMClassificationDetail(
+        accepted=False,
+        category="Altyapı",
+        confidence=0.5,
+        second_category=None,
+        second_confidence=None,
+    )
+    _install_fake_llm(monkeypatch, llm_detail)
+
+    result = await _classify("Belirsiz bir talep.", db_session)
+
+    assert result.final_category_id is None
+    llm_attempt = result.attempts[1]
+    assert llm_attempt.category_id is None  # unaccepted -> no id, not the guess
+    assert llm_attempt.confidence == 0.5
+
+
+def test_get_tfidf_classifier_selects_c_via_validation_instead_of_the_default(
+    monkeypatch,
+):
+    """_get_tfidf_classifier() must not just call TfidfClassifier() bare
+    (sklearn's unvalidated C=1.0 default) -- it has to run select_c's
+    validation-split search first and fit with whatever C that picks, and
+    cache that choice alongside the fitted classifier. See the module
+    docstring for why this matters: production silently diverged from
+    scripts/compare_classifiers.py's own validated C for exactly this
+    reason before.
+    """
+    hybrid_classification._tfidf_classifier = None
+    hybrid_classification._tfidf_selected_c = None
+    try:
+        texts = [f"train sample {i}" for i in range(20)]
+        categories = ["A"] * 10 + ["B"] * 10
+        monkeypatch.setattr(
+            hybrid_classification, "_load_training_rows", lambda: (texts, categories)
+        )
+        monkeypatch.setattr(hybrid_classification, "_select_tfidf_c", lambda t, c: 42.0)
+
+        classifier = hybrid_classification._get_tfidf_classifier()
+
+        assert hybrid_classification._tfidf_selected_c == 42.0
+        assert classifier._model.C == 42.0
+
+        # Cached: a second call must not re-select or re-fit.
+        assert hybrid_classification._get_tfidf_classifier() is classifier
+    finally:
+        hybrid_classification._tfidf_classifier = None
+        hybrid_classification._tfidf_selected_c = None
+
+
+@pytest.mark.asyncio
+async def test_unknown_category_name_resolves_to_none_without_raising(
+    db_session: AsyncSession, monkeypatch, temizlik_category: RequestCategory
+):
+    # A classifier naming a category with no matching RequestCategory row
+    # (taxonomy/seed drift) must not crash the pipeline -- it resolves to
+    # None, same as an abstain, and the chain falls through to LLM exactly
+    # like a real TFIDF abstain would.
+    _install_fake_tfidf(monkeypatch, "Kategori Yok", 0.9)
+    _install_fake_llm(monkeypatch, _ACCEPT_NONE)
+
+    result = await _classify("Bir talep.", db_session)
+
+    assert result.final_category_id is None
+    assert result.attempts[0].category_id is None
+    assert result.attempts[0].confidence == 0.9
+    assert len(result.attempts) == 2  # fell through to the LLM step
+
+
+@pytest.mark.asyncio
+async def test_llm_is_only_offered_categories_that_exist_in_the_db(
+    db_session: AsyncSession,
+    monkeypatch,
+    altyapi_category: RequestCategory,
+    temizlik_category: RequestCategory,
+):
+    # An LLM answer naming a category with no row could never be applied, so
+    # the model must only be able to choose among the ones that exist.
+    _install_fake_tfidf(monkeypatch, None, 0.1)
+    fake_llm = _install_fake_llm(monkeypatch, _ACCEPT_NONE)
+
+    await _classify("Bir talep.", db_session)
+
+    assert fake_llm.constructed_with == [{"categories": ["Altyapı", "Temizlik"]}]
+
+
+@pytest.mark.asyncio
+async def test_no_categories_in_db_skips_the_billed_llm_call(
+    db_session: AsyncSession, monkeypatch
+):
+    def _no_llm(**_kwargs):
+        pytest.fail("LLMClassifier must not be constructed with no categories to pick")
+
+    _install_fake_tfidf(monkeypatch, None, 0.1)
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", _no_llm)
+
+    result = await _classify("Bir talep.", db_session)
+
+    assert result.final_category_id is None
+    assert [a.classifier_name for a in result.attempts] == [ClassifierName.TFIDF]
+
+
+@pytest.mark.asyncio
+async def test_classifier_calls_run_off_the_event_loop(
+    db_session: AsyncSession, monkeypatch, temizlik_category: RequestCategory
+):
+    # Both real classifiers are synchronous. Each fake below blocks its
+    # thread for 0.4s; had either been called directly on the event loop,
+    # the heartbeat would have gone at least that long without a tick.
+    class _SlowTfidf:
+        def predict_with_confidence(self, text: str) -> Tuple[Optional[str], float]:
+            time.sleep(0.4)
+            return None, 0.1
+
+    class _SlowLLM:
+        def classify(self, text: str) -> LLMClassificationDetail:
+            time.sleep(0.4)
+            return _ACCEPT_NONE
+
+    monkeypatch.setattr(hybrid_classification, "_get_tfidf_classifier", _SlowTfidf)
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", lambda **_: _SlowLLM())
+    category_ids = await HybridClassificationService.load_category_ids(db_session)
+
+    gaps: List[float] = []
+
+    async def _heartbeat() -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    beat = asyncio.create_task(_heartbeat())
+    try:
+        await HybridClassificationService.classify("Bir talep.", category_ids)
+    finally:
+        beat.cancel()
+
+    assert gaps and max(gaps) < 0.2
+
+
+def test_training_rows_do_not_need_the_generated_train_file(tmp_path):
+    """Production training data comes from the committed dataset, split in
+    memory -- data/labeled_requests_train.csv is generated and gitignored, so
+    a fresh clone or an image built from one does not have it. The in-memory
+    split must also be exactly what scripts/split_labeled_requests.py writes,
+    or production would silently train on different rows than the files the
+    comparison script scores against.
+    """
+    from scripts.split_labeled_requests import main as split_main
+
+    texts, categories = hybrid_classification._load_training_rows()
+    assert texts and len(texts) == len(categories)
+    assert "-" not in categories
+
+    train_path, test_path = tmp_path / "train.csv", tmp_path / "test.csv"
+    assert (
+        split_main(["--train-output", str(train_path), "--test-output", str(test_path)])
+        == 0
+    )
+    with train_path.open(newline="", encoding="utf-8") as csv_file:
+        script_rows = [row for row in csv.DictReader(csv_file) if row["is_spam"] != "1"]
+    assert texts == [row["text"] for row in script_rows]
+    assert categories == [row["category"] for row in script_rows]

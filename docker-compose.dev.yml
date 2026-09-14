@@ -10,6 +10,12 @@ x-common-env: &common-env
   SMTP_PORT: "1025"
   SMTP_FROM_EMAIL: noreply@beldi.ai
   SMTP_FROM_NAME: BeldiAI
+  # Read from the host's own .env (docker compose loads it automatically for
+  # ${...} substitution) so LLMClassifier -- run from the worker via
+  # classify_request_task -- can actually reach the real Anthropic API in
+  # dev instead of failing auth on every call. Unset on the host, this
+  # substitutes an empty string, same as leaving it out entirely would.
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
   # src/ is bind-mounted, so bytecode would land in the host tree and
   # keep tripping the worker's --reload watcher.
   PYTHONDONTWRITEBYTECODE: "1"
