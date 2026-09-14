@@ -64,12 +64,13 @@ async def request_row(db_session: AsyncSession) -> Request:
 
 
 def _result(
-    final_category_id, final_classifier_name=None, attempts=None
+    final_category_id, final_classifier_name=None, attempts=None, is_spam=False
 ) -> ClassificationResult:
     return ClassificationResult(
         attempts=attempts or [],
         final_classifier_name=final_classifier_name,
         final_category_id=final_category_id,
+        is_spam=is_spam,
     )
 
 
@@ -124,6 +125,79 @@ async def test_applies_final_category_and_department(
     assert assignment.department_id == department.id
     assert assignment.changed_by_staff_id is None
     assert assignment.changed_by_administrator_id is None
+
+
+@pytest.mark.asyncio
+async def test_spam_marks_request_and_skips_category_assignment(
+    db_session: AsyncSession,
+    request_row: Request,
+    monkeypatch,
+):
+    attempt = ClassificationAttempt(
+        classifier_name=ClassifierName.SPAM_TFIDF,
+        category_id=None,
+        confidence=0.92,
+    )
+    mock_classify = AsyncMock(return_value=_result(None, None, [attempt], is_spam=True))
+    monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
+
+    await classify_request_task(request_row.id, db=db_session)
+
+    await db_session.refresh(request_row)
+    assert request_row.is_spam is True
+    assert request_row.request_category_id is None
+    assert request_row.department_id is None
+
+    history = await RequestClassificationHistoryCRUD.read_all_by_request_id(
+        request_row.id, db_session
+    )
+    assert len(history) == 1
+    assert history[0].classifier_name == ClassifierName.SPAM_TFIDF
+    assert history[0].predicted_category_id is None
+    assert history[0].confidence == 0.92
+
+    # No department assignment history row either -- spam is never routed.
+    assignment = (
+        (
+            await db_session.execute(
+                select(RequestDepartmentAssignmentHistory).where(
+                    RequestDepartmentAssignmentHistory.request_id == request_row.id
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    assert assignment is None
+
+
+@pytest.mark.asyncio
+async def test_spam_attempt_counts_for_idempotency_and_is_not_reprocessed(
+    db_session: AsyncSession,
+    request_row: Request,
+    monkeypatch,
+):
+    attempt = ClassificationAttempt(
+        classifier_name=ClassifierName.SPAM_TFIDF, category_id=None, confidence=0.92
+    )
+    mock_classify = AsyncMock(return_value=_result(None, None, [attempt], is_spam=True))
+    monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
+
+    await classify_request_task(request_row.id, db=db_session)
+    assert mock_classify.await_count == 1
+
+    # A retry (or duplicate enqueue) must not re-run the pipeline just
+    # because the only row on file is a SPAM_TFIDF one, not TFIDF/LLM.
+    await classify_request_task(request_row.id, db=db_session)
+    assert mock_classify.await_count == 1
+
+    history = await RequestClassificationHistoryCRUD.read_all_by_request_id(
+        request_row.id, db_session
+    )
+    assert len(history) == 1
+
+    await db_session.refresh(request_row)
+    assert request_row.is_spam is True
 
 
 @pytest.mark.asyncio

@@ -13,10 +13,18 @@ from src.models.categories.sqlmodels.request_classification_history import (
     RequestClassificationHistory,
 )
 
-# The two automatic-pipeline steps (see HybridClassificationService) --
+# The three automatic-pipeline steps (see HybridClassificationService) --
 # OPERATOR rows don't count as "the pipeline already ran" (see
-# has_pipeline_attempt).
-_PIPELINE_CLASSIFIERS = (ClassifierName.TFIDF, ClassifierName.LLM)
+# has_pipeline_attempt). SPAM_TFIDF is included even though a spam verdict
+# can short-circuit the pipeline before TFIDF/LLM ever run: a request found
+# to be spam has still been fully attempted, and a retry must not re-run
+# (and, if the request happened not to be spam after all, re-bill the LLM
+# step for) a request that already got a verdict.
+_PIPELINE_CLASSIFIERS = (
+    ClassifierName.SPAM_TFIDF,
+    ClassifierName.TFIDF,
+    ClassifierName.LLM,
+)
 
 
 class RequestClassificationHistoryCRUD:
@@ -69,10 +77,11 @@ class RequestClassificationHistoryCRUD:
 
     @staticmethod
     async def has_pipeline_attempt(request_id: str, db: AsyncSession) -> bool:
-        """Has the hybrid pipeline (TFIDF and/or LLM) already run for this
-        request? Used as classify_request_task's idempotency guard, checked
-        before any classifier call -- a retry must never re-run (and
-        re-bill) the LLM step just because it also re-checks TFIDF first.
+        """Has the hybrid pipeline (SPAM_TFIDF and/or TFIDF and/or LLM)
+        already run for this request? Used as classify_request_task's
+        idempotency guard, checked before any classifier call -- a retry
+        must never re-run (and re-bill) the LLM step just because it also
+        re-checks spam/TFIDF first.
 
         Deliberately ignores OPERATOR rows: a human setting the category
         directly (before or after the pipeline runs) is a different event

@@ -213,36 +213,60 @@ async def _apply_classification_result(
         await db.commit()
 
 
+async def _apply_spam_result(
+    request_id: str, db: AsyncSession, *, commit: bool = True
+) -> None:
+    """Set Request.is_spam = True. No category/department assignment ever
+    happens for a spam verdict -- classify_request_task calls this instead
+    of _apply_classification_result, never both, since
+    HybridClassificationService.classify() never runs the category steps
+    once spam short-circuits the chain (see its module docstring).
+
+    `commit=False` for the same reason as _apply_classification_result: so
+    classify_request_task can fold this into the same transaction as the
+    attempt row(s) it just recorded.
+    """
+    await db.execute(
+        update(Request)
+        .where(Request.id == request_id, Request.deleted_at.is_(None))
+        .values(is_spam=True)
+    )
+    if commit:
+        await db.commit()
+
+
 @broker.task(**RETRYABLE)
 async def classify_request_task(
     request_id: str,
     db: AsyncSession = TaskiqDepends(get_task_session),
 ) -> None:
-    """Run the hybrid TF-IDF -> LLM classification chain (see
+    """Run the hybrid spam -> TF-IDF -> LLM classification chain (see
     HybridClassificationService) for a newly created request, recording
-    every attempt in RequestClassificationHistory and, if one step found a
-    category, applying it to the request.
+    every attempt in RequestClassificationHistory and then either marking
+    the request spam or, if a category step found one, applying it -- never
+    both, since HybridClassificationService.classify() never runs the
+    category steps once spam short-circuits the chain.
 
-    Idempotent, checked *before* either classifier runs: a request already
-    classified (a RequestClassificationHistoryCRUD row from TFIDF or LLM
-    already exists) is skipped outright. This matters more than the usual
-    idempotency guard -- without it, a retry (RETRYABLE) would not just
-    duplicate audit rows, it would call the LLM a second time and bill for
-    it again. This is also why the attempt rows and the category/department
-    update are one transaction, committed together at the end: if
-    committing the attempts individually succeeded but applying the result
-    then failed, a retry would see the pipeline as "already attempted" and
-    skip it forever, permanently stranding a found category that was never
-    applied. Committing only once means a failure anywhere in the try block
-    leaves no trace at all, so the idempotency guard lets the whole attempt
-    run again from scratch.
+    Idempotent, checked *before* any classifier runs: a request already
+    classified (a RequestClassificationHistoryCRUD row from SPAM_TFIDF,
+    TFIDF or LLM already exists) is skipped outright. This matters more
+    than the usual idempotency guard -- without it, a retry (RETRYABLE)
+    would not just duplicate audit rows, it would call the LLM a second
+    time and bill for it again. This is also why the attempt rows and the
+    spam/category-department update are one transaction, committed
+    together at the end: if committing the attempts individually succeeded
+    but applying the result then failed, a retry would see the pipeline as
+    "already attempted" and skip it forever, permanently stranding a spam
+    verdict or found category that was never applied. Committing only once
+    means a failure anywhere in the try block leaves no trace at all, so
+    the idempotency guard lets the whole attempt run again from scratch.
 
-    A request is never lost over a classification failure: TfidfClassifier
-    and LLMClassifier already turn their own ordinary failure modes into a
-    clean abstain without raising (see their abstain contracts), so
-    anything that reaches the except block below is an infrastructure-level
-    problem -- a DB error, the training CSV being unreadable, an unexpected
-    bug -- not a classifier's opinion.
+    A request is never lost over a classification failure: every classifier
+    already turns its own ordinary failure modes into a clean abstain
+    without raising (see their abstain contracts), so anything that reaches
+    the except block below is an infrastructure-level problem -- a DB
+    error, the training CSV being unreadable, an unexpected bug -- not a
+    classifier's opinion.
 
     The classifiers run with no transaction open: the category map is loaded
     and the read transaction committed first, so a slow TF-IDF fit or
@@ -256,7 +280,7 @@ async def classify_request_task(
     fail too. The failure is then recorded as a SYSTEM row with the error
     message and re-raised so RETRYABLE gets a chance to recover a transient
     one. The request itself is left completely untouched either way, open
-    for an operator to classify by hand.
+    for an operator to classify (or a spam verdict to be reviewed) by hand.
     """
     result = await db.execute(
         select(Request).where(Request.id == request_id, Request.deleted_at.is_(None))
@@ -291,7 +315,9 @@ async def classify_request_task(
                     commit=False,
                 )
 
-            if classification.final_category_id is not None:
+            if classification.is_spam:
+                await _apply_spam_result(request_id, db, commit=False)
+            elif classification.final_category_id is not None:
                 await _apply_classification_result(
                     request_id, classification.final_category_id, db, commit=False
                 )

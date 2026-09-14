@@ -1,11 +1,30 @@
 """Hybrid TF-IDF -> LLM request classification (issue #20 integration).
 
-Ömer's decided flow: try TfidfClassifier first (free); if it abstains, try
-LLMClassifier (paid); if that also abstains, the request falls through to a
-human operator. classify() never raises for an abstain at any step -- a
-ClassificationResult with final_category_id=None simply means "nobody
-found a category", which is the operator-review case the hybrid flow is
-built around, not an error.
+Ömer's decided flow: spam detection first (free), then TfidfClassifier
+(free); if it abstains, try LLMClassifier (paid); if that also abstains,
+the request falls through to a human operator. classify() never raises for
+an abstain at any step -- a ClassificationResult with final_category_id=None
+simply means "nobody found a category", which is the operator-review case
+the hybrid flow is built around, not an error.
+
+The spam step runs before anything else and, unlike the category steps,
+can short-circuit the whole chain: a request classified spam with
+confidence >= _SPAM_CONFIDENCE_THRESHOLD returns immediately with
+is_spam=True, never reaching TfidfClassifier or (crucially, since it is
+billed) LLMClassifier -- there is no point spending an Anthropic call
+categorizing a request that will never be routed anywhere. Spam detection
+abstaining (low confidence) is treated exactly like a confident "not spam"
+verdict: classify() simply continues into the ordinary category chain
+below. This is deliberate -- issue #20 calls a spam false positive (a real
+citizen complaint silently dropped) far costlier than a false negative
+(some spam reaching a human operator via the normal unclassified-request
+path instead), so the threshold is set high (see
+scripts/select_confidence_thresholds.py) and anything short of that
+confidence is treated as "not spam" rather than risking that cost. The
+spam step always records its own ClassificationAttempt (classifier_name=
+ClassifierName.SPAM_TFIDF, category_id=None always -- spam attempts never
+resolve a category), whether or not it actually found spam, for the same
+audit-trail reason TFIDF/LLM attempts are recorded on abstain.
 
 classify() records every step it tried (ClassificationResult.attempts),
 not just the one that won, because RequestClassificationHistory is an
@@ -54,6 +73,19 @@ had been selecting `C=30` on the same data. LLMClassifier is not a
 singleton: constructing it is cheap (no network call, no fitting), and a
 fresh instance per call keeps its per-instance token-usage counters from
 being shared across unrelated requests.
+
+The spam classifier (_get_spam_classifier()) is a second, entirely
+independent TfidfClassifier singleton, not a second use of
+_get_tfidf_classifier()'s. TfidfClassifier is dataset-agnostic (see its
+module docstring) -- fit(texts, labels) does not care whether `labels` is
+category names or "0"/"1" spam flags -- but a single fitted instance can
+only ever answer the question it was fit for. Sharing one classifier
+between both roles would mean whichever singleton got built first (spam or
+category, depending on which request the process happens to see first)
+silently determines what the other's calls actually mean, so each gets its
+own lock, its own select_c search (over the same training rows, but scored
+against the is_spam label instead of category), and its own fit --
+mirroring _get_tfidf_classifier() exactly, just for a different label.
 """
 
 import asyncio
@@ -79,9 +111,14 @@ logger = logging.getLogger(__name__)
 # data/labeled_requests.csv's is_spam column: much higher than the category
 # classifier's 0.4 because a spam false positive (a real citizen complaint
 # silently dropped) is far costlier here than a spam false negative (some
-# spam reaching a human operator instead). Not yet consumed by classify()
-# below -- wiring the spam step into the hybrid flow is a later commit.
+# spam reaching a human operator instead).
 _SPAM_CONFIDENCE_THRESHOLD = 0.8
+
+# is_spam's CSV convention (see data/labeled_requests.csv / stratified_split)
+# and therefore also TfidfClassifier's label for the spam class, since the
+# spam classifier is fit on that same column verbatim -- not a display
+# string, so no Turkish equivalent needed.
+_SPAM_LABEL = "1"
 
 _tfidf_classifier: Optional[TfidfClassifier] = None
 # The C select_c chose the one time it ran -- kept alongside the fitted
@@ -91,6 +128,10 @@ _tfidf_selected_c: Optional[float] = None
 # classify() runs TF-IDF in worker threads, so several first calls can race
 # to build the singleton; the lock keeps that to a single select_c + fit.
 _tfidf_lock = threading.Lock()
+
+_spam_classifier: Optional[TfidfClassifier] = None
+_spam_selected_c: Optional[float] = None
+_spam_lock = threading.Lock()
 
 
 def _load_training_rows() -> Tuple[List[str], List[str]]:
@@ -107,6 +148,17 @@ def _load_training_rows() -> Tuple[List[str], List[str]]:
         texts.append(row["text"])
         categories.append(row["category"])
     return texts, categories
+
+
+def _load_spam_training_rows() -> Tuple[List[str], List[str]]:
+    """(texts, is_spam labels) for every row of the training split -- unlike
+    _load_training_rows, spam rows are not filtered out: "0"/"1" is exactly
+    the label this classifier is trained to predict.
+    """
+    train_rows, _test_rows = split_rows()
+    texts = [row["text"] for row in train_rows]
+    labels = [row["is_spam"] for row in train_rows]
+    return texts, labels
 
 
 def _get_tfidf_classifier() -> TfidfClassifier:
@@ -127,8 +179,32 @@ def _get_tfidf_classifier() -> TfidfClassifier:
     return _tfidf_classifier
 
 
+def _get_spam_classifier() -> TfidfClassifier:
+    """The fit-once, process-lifetime spam-detection TfidfClassifier
+    singleton -- independent of _get_tfidf_classifier's, see the module
+    docstring for why sharing one instance between both roles would be
+    wrong. Its own lock keeps concurrent first calls to a single select_c +
+    fit, same as the category classifier's.
+    """
+    global _spam_classifier, _spam_selected_c
+    if _spam_classifier is None:
+        with _spam_lock:
+            if _spam_classifier is None:
+                texts, labels = _load_spam_training_rows()
+                _spam_selected_c = _select_tfidf_c(texts, labels)
+                _spam_classifier = TfidfClassifier(
+                    confidence_threshold=_SPAM_CONFIDENCE_THRESHOLD,
+                    C=_spam_selected_c,
+                ).fit(texts, labels)
+    return _spam_classifier
+
+
 def _predict_tfidf(text: str) -> Tuple[Optional[str], float]:
     return _get_tfidf_classifier().predict_with_confidence(text)
+
+
+def _predict_spam(text: str) -> Tuple[Optional[str], float]:
+    return _get_spam_classifier().predict_with_confidence(text)
 
 
 def _resolve_category_id(
@@ -169,11 +245,19 @@ class ClassificationResult:
     category. `final_category_id`/`final_classifier_name` are both None
     when every step abstained: the request falls through to a human
     operator, and that is not a failure of classify() itself.
+
+    `is_spam=True` is a separate, mutually exclusive outcome from finding a
+    category: it means the spam step short-circuited the chain, so
+    `final_category_id` stays None here too, but for a different reason --
+    not "nobody found a category" but "no category step ever ran". Callers
+    (classify_request_task) must check `is_spam` before treating a None
+    `final_category_id` as an operator-review case.
     """
 
     attempts: List[ClassificationAttempt] = field(default_factory=list)
     final_classifier_name: Optional[ClassifierName] = None
     final_category_id: Optional[str] = None
+    is_spam: bool = False
 
 
 class HybridClassificationService:
@@ -196,6 +280,17 @@ class HybridClassificationService:
         text: str, category_ids: Mapping[str, str]
     ) -> ClassificationResult:
         attempts: List[ClassificationAttempt] = []
+
+        spam_label, spam_confidence = await asyncio.to_thread(_predict_spam, text)
+        attempts.append(
+            ClassificationAttempt(
+                classifier_name=ClassifierName.SPAM_TFIDF,
+                category_id=None,
+                confidence=spam_confidence,
+            )
+        )
+        if spam_label == _SPAM_LABEL:
+            return ClassificationResult(attempts=attempts, is_spam=True)
 
         tfidf_category, tfidf_confidence = await asyncio.to_thread(_predict_tfidf, text)
         tfidf_category_id = _resolve_category_id(tfidf_category, category_ids)
