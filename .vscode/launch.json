@@ -52,7 +52,8 @@
       ]
     },
     {
-      // The `broker_schedule` consumer: cron runs and retry backoff.
+      // The `broker_schedule` consumer: cron runs. Retries go back to the
+      // consumer of whichever broker the task is registered on.
       "name": "Scheduler Tasks: Remote Attach",
       "type": "debugpy",
       "request": "attach",

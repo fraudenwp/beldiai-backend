@@ -161,7 +161,7 @@ Both also run under debugpy, on their own ports:
 |---|---|---|
 | **Taskiq: Remote Attach** | 6910 | Tasks the API dispatches (`broker`) |
 | **Scheduler: Remote Attach** | 6911 | Dispatch decisions, not task bodies |
-| **Scheduler Tasks: Remote Attach** | 6912 | Cron runs and retry backoff (`broker_schedule`) |
+| **Scheduler Tasks: Remote Attach** | 6912 | Cron runs (`broker_schedule`) |
 
 **Debug All** is a compound that starts every configuration at once.
 
@@ -197,7 +197,7 @@ docker compose -f docker-compose.dev.yml run --rm --no-deps worker sh -c "\
   taskiq worker src.tasks.taskiq_setup:broker --workers 1 & wait"
 
 docker compose -f docker-compose.dev.yml run --rm --no-deps scheduler \
-  taskiq scheduler src.tasks.taskiq_setup:scheduler
+  taskiq scheduler src.tasks.taskiq_setup:scheduler --update-interval 5
 ```
 
 Trigger a task by hand without waiting for a cron:
@@ -338,9 +338,8 @@ environment variable:
 databases:
 
 - **`broker`** — work the API dispatches.
-- **`broker_schedule`** — everything the scheduler dispatches: cron runs and
-  retry backoff. Kept on its own stream so a backlog of scheduled work cannot
-  starve live requests.
+- **`broker_schedule`** — cron tasks. Kept on its own stream so a backlog of
+  scheduled work cannot starve live requests.
 
 Both are consumed by the `worker` container, which is why its command starts
 two taskiq processes. Consuming only `broker` would leave every scheduled task
@@ -351,6 +350,17 @@ realised by writing the retry to a schedule source and letting the scheduler
 dispatch it at the target time — which is why `scheduler` is required even if
 you never write a cron task.
 
+The scheduler sends every message through `RoutingBroker`, which delivers it to
+whichever broker the task is registered on: a cron run to `broker_schedule`, a
+retry of an API task back to `broker`. Sending everything to `broker_schedule`,
+as this setup first did, handed retries of `broker` tasks to a consumer that
+could not run them — they were logged as `task ... is not found` and dropped,
+so no `RETRYABLE` task was ever actually retried.
+
+The scheduler also runs with `--update-interval 5`. By default it re-reads its
+schedule sources once a minute, so a retry scheduled one second out would sit
+for up to sixty.
+
 ### Writing a task
 
 ```python
@@ -360,11 +370,15 @@ from src.tasks.defaults import RETRYABLE
 @broker.task()                    # not retried on failure
 async def send_something_task(request_id: str) -> None: ...
 
-@broker.task(**RETRYABLE)         # retried, up to 3 times with backoff
+@broker.task(**RETRYABLE)         # retried with backoff: 3 attempts in total
 async def recompute_something_task(request_id: str) -> None: ...
 ```
 
 Enqueue with `await send_something_task.kiq(request_id)`.
+
+`max_retries` counts every attempt, the first included: SmartRetryMiddleware
+retries only while the attempt number is below it, so `RETRYABLE`'s 3 means
+one run plus two retries.
 
 **Retry is opt-in.** `SmartRetryMiddleware` runs with `default_retry_label=False`,
 so a task is retried only when it says so. Most tasks here end in a
