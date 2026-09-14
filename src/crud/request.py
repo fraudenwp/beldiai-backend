@@ -285,10 +285,12 @@ class RequestCRUD:
         ):
             # A human setting the category directly is a classification
             # event too (ClassifierName.OPERATOR), not just a plain field
-            # update -- see RequestClassificationHistory's model docstring
-            # for why this isn't shaped like the single-actor histories
-            # above (overridden_by_* names the actor the same way
-            # changed_by_* does, but neither is required to be set here).
+            # update. overridden_by_* names the actor the same way
+            # changed_by_* does, but unlike those histories exactly one of
+            # the two must be set: ck_classification_history_operator_actor
+            # rejects an OPERATOR row naming neither. The controller is what
+            # guarantees it -- this endpoint only admits staff or
+            # administrators, and each fills exactly one of the two ids.
             await db.execute(
                 insert(RequestClassificationHistory).values(
                     request_id=request_id,

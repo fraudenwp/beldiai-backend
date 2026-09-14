@@ -242,7 +242,12 @@ async def classify_request_task(
     clean abstain without raising (see their abstain contracts), so
     anything that reaches the except block below is an infrastructure-level
     problem -- a DB error, the training CSV being unreadable, an unexpected
-    bug -- not a classifier's opinion. The attempts and the apply step run
+    bug -- not a classifier's opinion.
+
+    The classifiers run with no transaction open: the category map is loaded
+    and the read transaction committed first, so a slow TF-IDF fit or
+    Anthropic call never holds a pooled connection while it waits. Only the
+    writes open one again. The attempts and the apply step run
     inside a SAVEPOINT (db.begin_nested()): on failure it is rolled back to
     automatically, which both discards only that work (not anything else
     already flushed/committed on this session) and leaves the session
@@ -264,11 +269,16 @@ async def classify_request_task(
         logger.info("Request %s already classified; skipping.", request_id)
         return
 
+    description = request.description
+    category_ids = await HybridClassificationService.load_category_ids(db)
+    # End the read transaction before the classifiers run -- see the docstring.
+    await db.commit()
+
     try:
+        classification = await HybridClassificationService.classify(
+            description, category_ids
+        )
         async with db.begin_nested():
-            classification = await HybridClassificationService.classify(
-                request.description, db
-            )
             for attempt in classification.attempts:
                 await RequestClassificationHistoryCRUD.record(
                     request_id=request_id,

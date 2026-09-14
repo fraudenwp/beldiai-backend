@@ -27,13 +27,17 @@ import csv
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from src.services.labeled_requests import LABELED_REQUESTS_PATH, SEED, TEST_SIZE
 from src.utils.stratified_split import _stratum_key, stratified_split
 
-_DEFAULT_INPUT = Path("data/labeled_requests.csv")
+# Input, test size and seed come from src/services/labeled_requests.py, which
+# production uses to recompute this same split in memory. Change them there,
+# not here, or the files this writes stop matching what the classifier trains on.
+_DEFAULT_INPUT = LABELED_REQUESTS_PATH
 _DEFAULT_TRAIN_OUTPUT = Path("data/labeled_requests_train.csv")
 _DEFAULT_TEST_OUTPUT = Path("data/labeled_requests_test.csv")
-_DEFAULT_TEST_SIZE = 0.2
-_DEFAULT_SEED = 42
+_DEFAULT_TEST_SIZE = TEST_SIZE
+_DEFAULT_SEED = SEED
 
 __all__ = ["_stratum_key", "main", "stratified_split"]
 

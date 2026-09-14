@@ -364,3 +364,28 @@ async def test_genuine_db_error_still_records_system_row(
     )
     assert len(history) == 1
     assert history[0].classifier_name == ClassifierName.SYSTEM
+
+
+@pytest.mark.asyncio
+async def test_classifiers_run_without_an_open_db_transaction(
+    db_session: AsyncSession,
+    request_row: Request,
+    category: RequestCategory,
+    monkeypatch,
+):
+    # A slow TF-IDF fit or Anthropic call must not hold a pooled connection:
+    # the task commits its read transaction before handing off, and passes
+    # the category map in rather than the session.
+    seen = {}
+
+    async def _classify(text, category_ids):
+        seen["in_transaction"] = db_session.in_transaction()
+        seen["category_ids"] = dict(category_ids)
+        return _result(None, None, [])
+
+    monkeypatch.setattr(HybridClassificationService, "classify", _classify)
+
+    await classify_request_task.original_func(request_row.id, db_session)
+
+    assert seen["in_transaction"] is False
+    assert seen["category_ids"] == {category.name: category.id}

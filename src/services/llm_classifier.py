@@ -71,6 +71,7 @@ import anthropic
 
 from src.constants.env import (
     ANTHROPIC_CLASSIFIER_MODEL,
+    ANTHROPIC_MAX_RETRIES,
     ANTHROPIC_REQUEST_TIMEOUT_SECONDS,
 )
 
@@ -260,17 +261,21 @@ class LLMClassifier:
         min_confidence_margin: float = _DEFAULT_MIN_CONFIDENCE_MARGIN,
         categories: Optional[List[str]] = None,
     ) -> None:
-        # anthropic.Anthropic() with no args resolves ANTHROPIC_API_KEY from
-        # the environment itself -- only constructed when no client is
-        # injected, so tests never need a real key. An explicit timeout
-        # replaces the SDK's 10-minute default (plus automatic retries),
-        # which could otherwise tie up a Taskiq worker far longer than a
-        # classification call should ever take -- see
-        # ANTHROPIC_REQUEST_TIMEOUT_SECONDS in src/constants/env.py.
+        # anthropic.Anthropic() resolves ANTHROPIC_API_KEY from the environment
+        # itself -- only constructed when no client is injected, so tests never
+        # need a real key. Timeout and retries are both set explicitly instead
+        # of left at the SDK's defaults (10 minutes, 2 retries): together they
+        # bound one call at timeout x (retries + 1) plus backoff -- see
+        # src/constants/env.py. The client is synchronous;
+        # HybridClassificationService runs classify() in a worker thread, so
+        # that wait holds one task rather than the worker's event loop.
         self._client = (
             client
             if client is not None
-            else anthropic.Anthropic(timeout=ANTHROPIC_REQUEST_TIMEOUT_SECONDS)
+            else anthropic.Anthropic(
+                timeout=ANTHROPIC_REQUEST_TIMEOUT_SECONDS,
+                max_retries=ANTHROPIC_MAX_RETRIES,
+            )
         )
         self._model = model or ANTHROPIC_CLASSIFIER_MODEL
         self._confidence_threshold = confidence_threshold

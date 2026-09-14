@@ -638,3 +638,18 @@ def test_predict_abstains_on_out_of_scope_request_against_real_api():
     )
 
     assert prediction is None
+
+
+def test_default_client_uses_explicit_timeout_and_retries(monkeypatch):
+    # Left at the SDK defaults (10 minutes, 2 retries), one call could take
+    # far longer than a classification should; both are set from env instead.
+    from src.constants.env import (
+        ANTHROPIC_MAX_RETRIES,
+        ANTHROPIC_REQUEST_TIMEOUT_SECONDS,
+    )
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    classifier = LLMClassifier(categories=["Altyapı"])
+
+    assert classifier._client.max_retries == ANTHROPIC_MAX_RETRIES
+    assert classifier._client.timeout == ANTHROPIC_REQUEST_TIMEOUT_SECONDS

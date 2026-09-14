@@ -118,3 +118,9 @@ ANTHROPIC_CLASSIFIER_MODEL = os.getenv("ANTHROPIC_CLASSIFIER_MODEL", "claude-hai
 ANTHROPIC_REQUEST_TIMEOUT_SECONDS = float(
     os.getenv("ANTHROPIC_REQUEST_TIMEOUT_SECONDS", "30")
 )
+
+# Retries LLMClassifier's Anthropic client makes on a transient failure
+# (connection error, 429, 5xx) before giving up and abstaining. Set explicitly
+# next to the timeout because together they bound one classification call:
+# timeout x (retries + 1), plus the SDK's backoff between attempts.
+ANTHROPIC_MAX_RETRIES = int(os.getenv("ANTHROPIC_MAX_RETRIES", "2"))
