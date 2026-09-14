@@ -370,11 +370,15 @@ from src.tasks.defaults import RETRYABLE
 @broker.task()                    # not retried on failure
 async def send_something_task(request_id: str) -> None: ...
 
-@broker.task(**RETRYABLE)         # retried, up to 3 times with backoff
+@broker.task(**RETRYABLE)         # retried with backoff: 3 attempts in total
 async def recompute_something_task(request_id: str) -> None: ...
 ```
 
 Enqueue with `await send_something_task.kiq(request_id)`.
+
+`max_retries` counts every attempt, the first included: SmartRetryMiddleware
+retries only while the attempt number is below it, so `RETRYABLE`'s 3 means
+one run plus two retries.
 
 **Retry is opt-in.** `SmartRetryMiddleware` runs with `default_retry_label=False`,
 so a task is retried only when it says so. Most tasks here end in a
