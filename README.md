@@ -276,8 +276,10 @@ revision has to be swapped for the wrappers in `migrations/helpers.py`:
 ```python
 from migrations.helpers import create_index_concurrently, drop_index_concurrently
 
+
 def upgrade() -> None:
     create_index_concurrently("ix_foo_bar", "foo", ["bar"])
+
 
 def downgrade() -> None:
     drop_index_concurrently("ix_foo_bar", table_name="foo")
@@ -367,10 +369,12 @@ for up to sixty.
 from src.tasks.taskiq_setup import broker
 from src.tasks.defaults import RETRYABLE
 
-@broker.task()                    # not retried on failure
+
+@broker.task()  # not retried on failure
 async def send_something_task(request_id: str) -> None: ...
 
-@broker.task(**RETRYABLE)         # retried with backoff: 3 attempts in total
+
+@broker.task(**RETRYABLE)  # retried with backoff: 3 attempts in total
 async def recompute_something_task(request_id: str) -> None: ...
 ```
 
@@ -391,6 +395,7 @@ For a session, depend on `get_task_session`:
 ```python
 from taskiq import TaskiqDepends
 from src.database import get_task_session
+
 
 async def my_task(db: AsyncSession = TaskiqDepends(get_task_session)) -> None: ...
 ```
