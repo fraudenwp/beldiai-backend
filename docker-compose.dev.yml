@@ -97,9 +97,10 @@ services:
       COMMAND: worker
     volumes: *app-volumes
     # Two consumers in one container, because there are two streams: `broker`
-    # carries work the API dispatches, `broker_schedule` carries what the
-    # scheduler dispatches (cron runs and retry backoff). Consuming only the
-    # first would leave every scheduled task sitting in Redis forever.
+    # carries work the API dispatches, `broker_schedule` carries cron runs.
+    # The scheduler routes each retry back to whichever of the two owns the
+    # task (see RoutingBroker), so consuming only one would strand the other's
+    # work in Redis.
     #
     # No -fsd: taskiq_setup imports the task modules itself. --reload picks up
     # edits without a container restart (taskiq[reload] extra).
@@ -133,7 +134,10 @@ services:
     volumes: *app-volumes
     # The scheduler only dispatches; broker_schedule's stream is drained by the
     # worker below, which also consumes it.
-    command: python -Xfrozen_modules=off -m debugpy --listen 0.0.0.0:6901 --wait-for-client -m taskiq scheduler src.tasks.taskiq_setup:scheduler --log-level INFO
+    # --update-interval 5: the scheduler re-reads its schedule sources once a
+    # minute by default, so a retry SmartRetryMiddleware schedules one second
+    # out would really wait up to sixty before it is dispatched.
+    command: python -Xfrozen_modules=off -m debugpy --listen 0.0.0.0:6901 --wait-for-client -m taskiq scheduler src.tasks.taskiq_setup:scheduler --update-interval 5 --log-level INFO
     depends_on:
       db:
         condition: service_healthy

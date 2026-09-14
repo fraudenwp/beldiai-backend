@@ -5,13 +5,16 @@ Two brokers over one Redis instance:
 ``broker``
     Work dispatched by the API — the worker consumes this stream.
 ``broker_schedule``
-    Everything the scheduler dispatches: cron tasks and retry backoff. Kept on
-    its own stream so a backlog of scheduled work cannot starve live requests.
+    Cron tasks. Kept on its own stream so a backlog of scheduled work cannot
+    starve live requests.
 
-Retry is opt-in; see ``src/tasks/defaults.py``.
+The scheduler dispatches both cron runs and SmartRetryMiddleware's delayed
+retries, and each has to land on the broker whose worker actually has that
+task registered -- see RoutingBroker. Retry is opt-in; see
+``src/tasks/defaults.py``.
 """
 
-from taskiq import TaskiqScheduler
+from taskiq import AsyncBroker, BrokerMessage, TaskiqScheduler
 from taskiq.middlewares import SmartRetryMiddleware
 from taskiq.schedule_sources import LabelScheduleSource
 from taskiq.serializers import ORJSONSerializer
@@ -81,11 +84,60 @@ def create_broker(url: str) -> RedisStreamBroker:
 broker = create_broker(REDIS_BROKER_URL)
 broker_schedule = create_broker(REDIS_BROKER_SCHEDULE_URL)
 
+
+class RoutingBroker(AsyncBroker):
+    """What the scheduler dispatches through: each message goes to the broker
+    its task is registered on.
+
+    The scheduler sends two kinds of message -- cron runs of `broker_schedule`
+    tasks, and delayed retries of tasks on either broker. Sending all of them
+    through `broker_schedule` delivered retries of `broker` tasks to a
+    consumer that has no such task registered: it logged "task ... is not
+    found" and dropped them, so RETRYABLE never retried anything. Mirrors the
+    RoutingBroker in the Caresept stack.
+
+    Only ever kicks; workers listen on `broker` and `broker_schedule` directly.
+    """
+
+    def __init__(self, default: AsyncBroker, schedule: AsyncBroker) -> None:
+        super().__init__()
+        self._default = default
+        self._schedule = schedule
+        # The consuming worker decodes with its own broker's serializer.
+        self.serializer = default.serializer
+
+    def target_for(self, task_name: str) -> AsyncBroker:
+        """`schedule` for tasks registered on it, `default` for everything
+        else -- including a name registered nowhere, which then shows up as
+        "task not found" on the worker that runs most tasks instead of
+        disappearing."""
+        if task_name in self._schedule.get_all_tasks():
+            return self._schedule
+        return self._default
+
+    async def startup(self) -> None:
+        await self._default.startup()
+        await self._schedule.startup()
+
+    async def shutdown(self) -> None:
+        await self._default.shutdown()
+        await self._schedule.shutdown()
+
+    async def kick(self, message: BrokerMessage) -> None:
+        await self.target_for(message.task_name).kick(message)
+
+    async def listen(self):
+        raise NotImplementedError(
+            "RoutingBroker only dispatches; workers listen on broker and broker_schedule"
+        )
+
+
 # Two sources: the Redis list carries one-off dispatches (retry backoff and
 # anything added with add_schedule), LabelScheduleSource carries the cron
-# labels declared on @broker_schedule.task(schedule=[...]).
+# labels declared on @broker_schedule.task(schedule=[...]). Whatever either
+# yields is sent through RoutingBroker, so it lands where it can run.
 scheduler = TaskiqScheduler(
-    broker=broker_schedule,
+    broker=RoutingBroker(default=broker, schedule=broker_schedule),
     sources=[redis_schedule_source, LabelScheduleSource(broker_schedule)],
 )
 

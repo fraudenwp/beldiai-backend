@@ -26,8 +26,8 @@ services:
     environment:
       <<: *common-env
       COMMAND: worker
-    # Both streams: `broker` for API-dispatched work, `broker_schedule` for what
-    # the scheduler dispatches (cron and retry backoff).
+    # Both streams: `broker` for API-dispatched work and its retries,
+    # `broker_schedule` for cron runs (see RoutingBroker in taskiq_setup.py).
     command: >
       sh -c "
         taskiq worker src.tasks.taskiq_setup:broker_schedule --log-level INFO &
@@ -46,7 +46,10 @@ services:
     environment:
       <<: *common-env
       COMMAND: scheduler
-    command: taskiq scheduler src.tasks.taskiq_setup:scheduler --log-level INFO
+    # --update-interval 5: the scheduler re-reads its schedule sources once a
+    # minute by default, so a retry SmartRetryMiddleware schedules one second
+    # out would really wait up to sixty before it is dispatched.
+    command: taskiq scheduler src.tasks.taskiq_setup:scheduler --update-interval 5 --log-level INFO
     restart: unless-stopped
     depends_on:
       redis:
