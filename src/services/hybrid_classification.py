@@ -74,6 +74,15 @@ from src.services.tfidf_classifier import select_c as _select_tfidf_c
 
 logger = logging.getLogger(__name__)
 
+# Spam-detection confidence threshold, chosen in
+# scripts/select_confidence_thresholds.py (issue #20 PR 5) on
+# data/labeled_requests.csv's is_spam column: much higher than the category
+# classifier's 0.4 because a spam false positive (a real citizen complaint
+# silently dropped) is far costlier here than a spam false negative (some
+# spam reaching a human operator instead). Not yet consumed by classify()
+# below -- wiring the spam step into the hybrid flow is a later commit.
+_SPAM_CONFIDENCE_THRESHOLD = 0.8
+
 _tfidf_classifier: Optional[TfidfClassifier] = None
 # The C select_c chose the one time it ran -- kept alongside the fitted
 # classifier mainly so it shows up in logs/introspection, not because
