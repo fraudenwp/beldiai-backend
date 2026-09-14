@@ -13,6 +13,9 @@ from src.models.categories.sqlmodels.department_staff import DepartmentStaff
 from src.models.categories.sqlmodels.petition import Petition
 from src.models.categories.sqlmodels.request import Request
 from src.models.categories.sqlmodels.request_category import RequestCategory
+from src.models.categories.sqlmodels.request_classification_history import (
+    RequestClassificationHistory,
+)
 from src.models.categories.sqlmodels.request_department_assignment_history import (
     RequestDepartmentAssignmentHistory,
 )
@@ -34,6 +37,7 @@ __all__ = [
     "Petition",
     "Request",
     "RequestCategory",
+    "RequestClassificationHistory",
     "RequestDepartmentAssignmentHistory",
     "RequestFile",
     "RequestNotification",

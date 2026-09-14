@@ -4,20 +4,27 @@ import logging
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import func, select
+from sqlalchemy.sql import func, insert, select, update
 from taskiq import TaskiqDepends
 
+from src.constants.classifier_name import ClassifierName
 from src.constants.env import BELEDIYE_ADI
 from src.constants.notification_channel import NotificationChannel
 from src.constants.notification_event_type import NotificationEventType
 from src.constants.notification_status import NotificationStatus
 from src.constants.resolution_status import ResolutionStatus
+from src.crud.request_classification_history import RequestClassificationHistoryCRUD
 from src.crud.request_notification import RequestNotificationCRUD
 from src.database import get_task_session
 from src.models.categories.sqlmodels.department import Department
 from src.models.categories.sqlmodels.request import Request
+from src.models.categories.sqlmodels.request_category import RequestCategory
+from src.models.categories.sqlmodels.request_department_assignment_history import (
+    RequestDepartmentAssignmentHistory,
+)
 from src.models.categories.sqlmodels.user import User
 from src.services.email import EmailService
+from src.services.hybrid_classification import HybridClassificationService
 from src.tasks.defaults import RETRYABLE
 from src.tasks.taskiq_setup import broker, broker_schedule
 from src.utils.email_templates import (
@@ -156,6 +163,148 @@ async def notify_request_created_task(
         body=body,
         db=db,
     )
+
+
+async def _apply_classification_result(
+    request_id: str, category_id: str, db: AsyncSession, *, commit: bool = True
+) -> None:
+    """Set Request.request_category_id (and, if the category has one,
+    department_id too), journaling the department change the same way a
+    human reassignment would (RequestCRUD.update_request) -- both
+    changed_by_* columns left NULL, which
+    RequestDepartmentAssignmentHistory's CHECK constraint allows: it only
+    forbids naming *both* a staff member and an administrator, not naming
+    neither, which is exactly "the system did this, not a person".
+
+    `commit=False` lets classify_request_task fold this into the same
+    transaction as the attempt rows it just recorded, so a failure here
+    rolls back the attempts too instead of leaving them committed with no
+    category ever applied (see that task's docstring).
+    """
+    result = await db.execute(
+        select(RequestCategory).where(
+            RequestCategory.id == category_id, RequestCategory.deleted_at.is_(None)
+        )
+    )
+    category = result.scalars().first()
+    values = {"request_category_id": category_id}
+    if category is not None and category.default_department_id is not None:
+        values["department_id"] = category.default_department_id
+    elif category is not None:
+        logger.warning(
+            "Category %s has no default_department_id; request %s classified "
+            "but left without a department (seed data may be incomplete).",
+            category_id,
+            request_id,
+        )
+
+    await db.execute(
+        update(Request)
+        .where(Request.id == request_id, Request.deleted_at.is_(None))
+        .values(**values)
+    )
+    if "department_id" in values:
+        await db.execute(
+            insert(RequestDepartmentAssignmentHistory).values(
+                request_id=request_id, department_id=values["department_id"]
+            )
+        )
+    if commit:
+        await db.commit()
+
+
+@broker.task(**RETRYABLE)
+async def classify_request_task(
+    request_id: str,
+    db: AsyncSession = TaskiqDepends(get_task_session),
+) -> None:
+    """Run the hybrid TF-IDF -> LLM classification chain (see
+    HybridClassificationService) for a newly created request, recording
+    every attempt in RequestClassificationHistory and, if one step found a
+    category, applying it to the request.
+
+    Idempotent, checked *before* either classifier runs: a request already
+    classified (a RequestClassificationHistoryCRUD row from TFIDF or LLM
+    already exists) is skipped outright. This matters more than the usual
+    idempotency guard -- without it, a retry (RETRYABLE) would not just
+    duplicate audit rows, it would call the LLM a second time and bill for
+    it again. This is also why the attempt rows and the category/department
+    update are one transaction, committed together at the end: if
+    committing the attempts individually succeeded but applying the result
+    then failed, a retry would see the pipeline as "already attempted" and
+    skip it forever, permanently stranding a found category that was never
+    applied. Committing only once means a failure anywhere in the try block
+    leaves no trace at all, so the idempotency guard lets the whole attempt
+    run again from scratch.
+
+    A request is never lost over a classification failure: TfidfClassifier
+    and LLMClassifier already turn their own ordinary failure modes into a
+    clean abstain without raising (see their abstain contracts), so
+    anything that reaches the except block below is an infrastructure-level
+    problem -- a DB error, the training CSV being unreadable, an unexpected
+    bug -- not a classifier's opinion.
+
+    The classifiers run with no transaction open: the category map is loaded
+    and the read transaction committed first, so a slow TF-IDF fit or
+    Anthropic call never holds a pooled connection while it waits. Only the
+    writes open one again. The attempts and the apply step run
+    inside a SAVEPOINT (db.begin_nested()): on failure it is rolled back to
+    automatically, which both discards only that work (not anything else
+    already flushed/committed on this session) and leaves the session
+    itself in a clean, usable state -- a DB-level error would otherwise
+    abort the whole transaction, which would make the SYSTEM insert below
+    fail too. The failure is then recorded as a SYSTEM row with the error
+    message and re-raised so RETRYABLE gets a chance to recover a transient
+    one. The request itself is left completely untouched either way, open
+    for an operator to classify by hand.
+    """
+    result = await db.execute(
+        select(Request).where(Request.id == request_id, Request.deleted_at.is_(None))
+    )
+    request = result.scalars().first()
+    if request is None:
+        return
+
+    if await RequestClassificationHistoryCRUD.has_pipeline_attempt(request_id, db):
+        logger.info("Request %s already classified; skipping.", request_id)
+        return
+
+    description = request.description
+    category_ids = await HybridClassificationService.load_category_ids(db)
+    # End the read transaction before the classifiers run -- see the docstring.
+    await db.commit()
+
+    try:
+        classification = await HybridClassificationService.classify(
+            description, category_ids
+        )
+        async with db.begin_nested():
+            for attempt in classification.attempts:
+                await RequestClassificationHistoryCRUD.record(
+                    request_id=request_id,
+                    classifier_name=attempt.classifier_name,
+                    db=db,
+                    predicted_category_id=attempt.category_id,
+                    confidence=attempt.confidence,
+                    second_predicted_category_id=attempt.second_category_id,
+                    second_confidence=attempt.second_confidence,
+                    commit=False,
+                )
+
+            if classification.final_category_id is not None:
+                await _apply_classification_result(
+                    request_id, classification.final_category_id, db, commit=False
+                )
+        await db.commit()
+    except Exception as exc:
+        logger.error("Classification failed for request %s: %s", request_id, exc)
+        await RequestClassificationHistoryCRUD.record(
+            request_id=request_id,
+            classifier_name=ClassifierName.SYSTEM,
+            db=db,
+            error_message=str(exc)[:1000],
+        )
+        raise
 
 
 @broker.task(**RETRYABLE)

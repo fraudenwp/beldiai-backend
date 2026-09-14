@@ -61,3 +61,39 @@ def test_predict_all_matches_predict_per_text():
     predictions = classifier.predict_all(queries)
 
     assert predictions == [classifier.predict(query) for query in queries]
+
+
+def test_predict_with_confidence_matches_predict_when_accepted():
+    texts, categories = _training_data()
+    classifier = TfidfClassifier().fit(texts, categories)
+
+    category, confidence = classifier.predict_with_confidence("kırmızı elma çok tatlı")
+
+    assert category == "A"
+    assert confidence >= classifier._confidence_threshold
+
+
+def test_predict_with_confidence_reports_confidence_even_when_abstaining():
+    # category follows predict()'s abstain contract (None here), but
+    # confidence is still the model's actual top probability -- a caller
+    # auditing *why* this abstained isn't left with no signal at all.
+    texts, categories = _training_data()
+    classifier = TfidfClassifier().fit(texts, categories)
+
+    category, confidence = classifier.predict_with_confidence(
+        "felsefe kitabı okumayı seviyorum"
+    )
+
+    assert category is None
+    assert confidence < classifier._confidence_threshold
+    assert confidence > 0.0
+
+
+def test_predict_with_confidence_all_matches_predict_with_confidence_per_text():
+    texts, categories = _training_data()
+    classifier = TfidfClassifier().fit(texts, categories)
+    queries = ["kırmızı elma çok tatlı", "mavi araba hızlı"]
+
+    results = classifier.predict_with_confidence_all(queries)
+
+    assert results == [classifier.predict_with_confidence(query) for query in queries]

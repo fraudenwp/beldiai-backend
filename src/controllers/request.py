@@ -36,6 +36,7 @@ from src.models.categories.basemodels.response.request_notification import (
 from src.models.categories.basemodels.response.task import TaskEnqueuedResponse
 from src.models.categories.sqlmodels.request import RequestCreate, RequestUpdate
 from src.tasks.categories.request import (
+    classify_request_task,
     cron_open_request_summary,
     notify_request_created_task,
     notify_request_department_assigned_task,
@@ -65,9 +66,23 @@ class RequestController:
         request_type_id: Optional[str] = Query(default=None),
         review_status: Optional[ReviewStatus] = Query(default=None),
         resolution_status: Optional[ResolutionStatus] = Query(default=None),
+        unclassified: Optional[bool] = Query(
+            default=None,
+            description=(
+                "True: only requests with no request_category_id yet (an "
+                "operator's manual-triage queue). Mutually exclusive with "
+                "request_category_id -- a request cannot both have no "
+                "category and one specific category."
+            ),
+        ),
         current_user: CurrentUser = Depends(get_current_user),
         db: AsyncSession = Depends(get_session),
     ):
+        if unclassified and request_category_id is not None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "unclassified-conflicts-with-request-category-id",
+            )
         return await RequestCRUD.read_requests(
             skip,
             limit,
@@ -78,6 +93,7 @@ class RequestController:
             request_type_id=request_type_id,
             review_status=review_status,
             resolution_status=resolution_status,
+            unclassified=unclassified,
         )
 
     @staticmethod
@@ -127,6 +143,14 @@ class RequestController:
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Failed to enqueue notify_request_created_task for request %s: %s",
+                request.id,
+                exc,
+            )
+        try:
+            await classify_request_task.kiq(request.id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to enqueue classify_request_task for request %s: %s",
                 request.id,
                 exc,
             )

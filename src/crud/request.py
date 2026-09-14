@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func, insert, select, update
 from starlette import status
 
+from src.constants.classifier_name import ClassifierName
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
 from src.constants.role import Role
@@ -20,6 +21,9 @@ from src.models.categories.sqlmodels.request import (
     Request,
     RequestCreate,
     RequestUpdate,
+)
+from src.models.categories.sqlmodels.request_classification_history import (
+    RequestClassificationHistory,
 )
 from src.models.categories.sqlmodels.request_department_assignment_history import (
     RequestDepartmentAssignmentHistory,
@@ -159,11 +163,21 @@ class RequestCRUD:
         request_type_id: Optional[str] = None,
         review_status: Optional[ReviewStatus] = None,
         resolution_status: Optional[ResolutionStatus] = None,
+        unclassified: Optional[bool] = None,
     ) -> RequestsResponse:
         """Page through requests, optionally narrowed by any of the filters.
 
         Filters collapse into one .where(*conditions) call rather than chained
         .where()s, so this stays a single WHERE clause however many are active.
+
+        `unclassified=True` adds request_category_id IS NULL -- an operator's
+        "needs manual triage" queue (requests the hybrid classifier never
+        assigned a category to). `unclassified=False` behaves the same as not
+        passing it at all: this is a filter to add, not a NOT NULL toggle.
+        Conflicts with `request_category_id` (a request can't both have no
+        category and one specific category) are rejected by the controller
+        before this is ever called, so this only applies the filter it was
+        given.
         """
         supplied = {
             Request.department_id: department_id,
@@ -177,6 +191,8 @@ class RequestCRUD:
         conditions += [
             column == value for column, value in supplied.items() if value is not None
         ]
+        if unclassified is True:
+            conditions.append(Request.request_category_id.is_(None))
 
         total = (
             await db.execute(
@@ -259,6 +275,29 @@ class RequestCRUD:
                     request_id=request_id,
                     department_id=payload["department_id"],
                     **changed_by,
+                )
+            )
+
+        if (
+            "request_category_id" in payload
+            and payload["request_category_id"] != previous.request_category_id
+            and payload["request_category_id"] is not None
+        ):
+            # A human setting the category directly is a classification
+            # event too (ClassifierName.OPERATOR), not just a plain field
+            # update. overridden_by_* names the actor the same way
+            # changed_by_* does, but unlike those histories exactly one of
+            # the two must be set: ck_classification_history_operator_actor
+            # rejects an OPERATOR row naming neither. The controller is what
+            # guarantees it -- this endpoint only admits staff or
+            # administrators, and each fills exactly one of the two ids.
+            await db.execute(
+                insert(RequestClassificationHistory).values(
+                    request_id=request_id,
+                    classifier_name=ClassifierName.OPERATOR,
+                    predicted_category_id=payload["request_category_id"],
+                    overridden_by_staff_id=changed_by_staff_id,
+                    overridden_by_administrator_id=changed_by_administrator_id,
                 )
             )
 

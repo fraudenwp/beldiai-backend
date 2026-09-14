@@ -11,6 +11,8 @@ RUN pip install --no-cache-dir -r ${REQUIREMENTS}
 COPY alembic.ini .
 COPY migrations ./migrations
 COPY src ./src
+COPY data ./data
+COPY scripts ./scripts
 
 EXPOSE 8000
 
