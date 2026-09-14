@@ -13,10 +13,9 @@ PDF/e-signature output is in scope) and a placeholder line would only look
 like the system captured something it did not.
 """
 
-from datetime import datetime
-
 from src.constants.env import BELEDIYE_ADI
 from src.models.categories.sqlmodels.request import Request
+from src.utils.timestamps import turkey_today
 
 _PLACEHOLDER = "[Belirtilmemiş]"
 
@@ -59,7 +58,7 @@ def render_petition_text(request: Request) -> str:
         "\n"
         "Gereğini bilgilerinize arz ederim.\n"
         "\n"
-        f"Tarih: {datetime.now().strftime('%d.%m.%Y')}\n"
+        f"Tarih: {turkey_today().strftime('%d.%m.%Y')}\n"
         f"Ad Soyad: {applicant_name}\n"
         f"Adres: {_PLACEHOLDER}\n"
         f"Telefon: {_PLACEHOLDER}\n"
