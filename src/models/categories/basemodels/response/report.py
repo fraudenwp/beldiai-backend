@@ -38,7 +38,11 @@ class ResolutionStatusCount(BaseModel):
 
 
 class DailyCount(BaseModel):
-    """One bucket in the requests-over-time series."""
+    """One bucket in the requests-over-time series.
+
+    `day` is a calendar day in Turkish time. The series lists every day of
+    the requested window, oldest first, with zero for days without requests.
+    """
 
     day: date
     count: int

@@ -4,10 +4,9 @@ only (enforced by the controller), so unlike RequestCRUD there's no
 "staff sees only their department" concern to fold into the WHERE clause.
 """
 
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.constants.resolution_status import ResolutionStatus
@@ -26,18 +25,28 @@ from src.models.categories.sqlmodels.request_resolution_status_history import (
     RequestResolutionStatusHistory,
 )
 
-# How far back the time series looks by default; the dashboard doesn't ask
-# for a custom range yet, so a fixed window keeps the query and the response
-# shape simple until that becomes a real requirement.
-_DEFAULT_TIME_SERIES_DAYS = 30
+# Stored timestamps are naive datetime.now() values written by containers
+# running in UTC, while the municipality counts days in Turkish time: a
+# request filed at 01:30 local time belongs to that local day, not to the
+# previous UTC one. Rendered inline rather than bound as parameters, so the
+# day expression is textually identical in SELECT and GROUP BY.
+_REPORT_TIMEZONE = literal_column("'Europe/Istanbul'")
+_UTC = literal_column("'UTC'")
+
+
+def _local_day(timestamp):
+    """Calendar day, in the report timezone, of a naive UTC timestamp column."""
+    return func.date(func.timezone(_REPORT_TIMEZONE, func.timezone(_UTC, timestamp)))
 
 
 class ReportCRUD:
     @staticmethod
-    async def get_summary(
-        db: AsyncSession, days: Optional[int] = None
-    ) -> ReportSummaryResponse:
-        window_days = days or _DEFAULT_TIME_SERIES_DAYS
+    async def get_summary(db: AsyncSession, days: int) -> ReportSummaryResponse:
+        """Every figure the report screen shows, soft-deleted requests excluded.
+
+        `days` bounds only the time series: the last `days` local calendar
+        days, today included. The other breakdowns cover all time.
+        """
         alive = Request.deleted_at.is_(None)
 
         total_requests = (
@@ -107,18 +116,29 @@ class ReportCRUD:
             for status, count in by_resolution_status_rows
         ]
 
-        since = datetime.now() - timedelta(days=window_days)
-        day_bucket = func.date(Request.created_at)
-        requests_over_time_rows = (
+        # "Today" comes from the database clock, the same clock the day
+        # buckets are computed against. Days without a request are filled
+        # with zero, so a chart can plot the list as-is.
+        today = (
             await db.execute(
-                select(day_bucket, func.count(Request.id))
-                .where(alive, Request.created_at >= since)
-                .group_by(day_bucket)
-                .order_by(day_bucket)
+                select(func.date(func.timezone(_REPORT_TIMEZONE, func.now())))
             )
-        ).all()
+        ).scalar_one()
+        first_day = today - timedelta(days=days - 1)
+        day_bucket = _local_day(Request.created_at)
+        counts_by_day = {
+            day: count
+            for day, count in (
+                await db.execute(
+                    select(day_bucket, func.count(Request.id))
+                    .where(alive, day_bucket >= first_day)
+                    .group_by(day_bucket)
+                )
+            ).all()
+        }
         requests_over_time = [
-            DailyCount(day=day, count=count) for day, count in requests_over_time_rows
+            DailyCount(day=day, count=counts_by_day.get(day, 0))
+            for day in (first_day + timedelta(days=offset) for offset in range(days))
         ]
 
         # Average time from a request's own creation to the first moment it
@@ -131,7 +151,10 @@ class ReportCRUD:
                     "resolved_at"
                 ),
             )
-            .where(RequestResolutionStatusHistory.status == ResolutionStatus.RESOLVED)
+            .where(
+                RequestResolutionStatusHistory.status == ResolutionStatus.RESOLVED,
+                RequestResolutionStatusHistory.deleted_at.is_(None),
+            )
             .group_by(RequestResolutionStatusHistory.request_id)
             .subquery()
         )
@@ -147,6 +170,7 @@ class ReportCRUD:
                 )
                 .select_from(Request)
                 .join(first_resolved_at, first_resolved_at.c.request_id == Request.id)
+                .where(alive)
             )
         ).scalar()
         average_resolution_hours = (
