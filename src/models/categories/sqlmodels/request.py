@@ -21,6 +21,9 @@ if TYPE_CHECKING:
     from src.models.categories.sqlmodels.request_notification import (
         RequestNotification,
     )
+    from src.models.categories.sqlmodels.request_priority_history import (
+        RequestPriorityHistory,
+    )
     from src.models.categories.sqlmodels.request_resolution_status_history import (
         RequestResolutionStatusHistory,
     )
@@ -173,6 +176,10 @@ class Request(RequestBase, TableBase, table=True):
         sa_relationship_kwargs=dict(lazy="noload"),
     )
     classification_history: List["RequestClassificationHistory"] = Relationship(
+        back_populates="request",
+        sa_relationship_kwargs=dict(lazy="noload"),
+    )
+    priority_history: List["RequestPriorityHistory"] = Relationship(
         back_populates="request",
         sa_relationship_kwargs=dict(lazy="noload"),
     )

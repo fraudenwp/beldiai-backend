@@ -5,8 +5,13 @@ class ClassifierName(str, Enum):
     """Which step of the hybrid classification chain produced a
     RequestClassificationHistory row -- SPAM_TFIDF, TFIDF and LLM are model
     attempts (see src/services/hybrid_classification.py); OPERATOR is a
-    human directly setting Request.request_category_id (see
-    RequestCRUD.update_request).
+    human directly setting Request.request_category_id and/or Request.is_spam
+    (see RequestCRUD.update_request). The two corrections share this one
+    classifier_name value rather than needing a second ("SPAM_OPERATOR")
+    -- which field was actually corrected is carried by which of
+    predicted_category_id / overridden_is_spam the row has set, not by
+    classifier_name itself; see RequestClassificationHistory's own model
+    docstring for the full rationale.
 
     SPAM_TFIDF is the spam-detection step that runs before category
     classification. It never resolves a category, so its rows always have

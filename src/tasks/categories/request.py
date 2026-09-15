@@ -1,5 +1,6 @@
 """Background work for citizen requests."""
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -15,6 +16,7 @@ from src.constants.notification_status import NotificationStatus
 from src.constants.resolution_status import ResolutionStatus
 from src.crud.request_classification_history import RequestClassificationHistoryCRUD
 from src.crud.request_notification import RequestNotificationCRUD
+from src.crud.request_priority_history import RequestPriorityHistoryCRUD
 from src.database import get_task_session
 from src.models.categories.sqlmodels.department import Department
 from src.models.categories.sqlmodels.request import Request
@@ -25,6 +27,7 @@ from src.models.categories.sqlmodels.request_department_assignment_history impor
 from src.models.categories.sqlmodels.user import User
 from src.services.email import EmailService
 from src.services.hybrid_classification import HybridClassificationService
+from src.services.priority_scoring import PriorityResult, score_priority
 from src.tasks.defaults import RETRYABLE
 from src.tasks.taskiq_setup import broker, broker_schedule
 from src.utils.email_templates import (
@@ -235,6 +238,34 @@ async def _apply_spam_result(
         await db.commit()
 
 
+async def _apply_priority_result(
+    request_id: str,
+    priority_result: PriorityResult,
+    db: AsyncSession,
+    *,
+    commit: bool = True,
+) -> None:
+    """Set Request.priority_score from a PriorityResult. The score formula
+    itself (final_priority * scale) lives only on PriorityResult -- see
+    src/services/priority_scoring.py -- so it is derived here, not
+    duplicated as a second copy of the same constant.
+
+    `commit=False` for the same reason as _apply_classification_result and
+    _apply_spam_result: classify_request_task folds this into the same
+    transaction as the classification attempts, the RequestPriorityHistory
+    row, and the category it applies, so a failure anywhere rolls all of
+    it back together rather than leaving a category applied with no
+    priority ever scored, or vice versa.
+    """
+    await db.execute(
+        update(Request)
+        .where(Request.id == request_id, Request.deleted_at.is_(None))
+        .values(priority_score=priority_result.priority_score)
+    )
+    if commit:
+        await db.commit()
+
+
 @broker.task(**RETRYABLE)
 async def classify_request_task(
     request_id: str,
@@ -245,21 +276,35 @@ async def classify_request_task(
     every attempt in RequestClassificationHistory and then either marking
     the request spam or, if a category step found one, applying it -- never
     both, since HybridClassificationService.classify() never runs the
-    category steps once spam short-circuits the chain.
+    category steps once spam short-circuits the chain. When a category *is*
+    applied, priority scoring (src/services/priority_scoring.py) runs right
+    after it, recorded in its own RequestPriorityHistory -- never for spam,
+    never when no category was found (there is no RequestCategory.
+    default_priority to score against either case), and not at all when the
+    found category has no default_priority configured (see the commit that
+    added that column: a category with none is not an error, just
+    unconfigured, and this step simply has nothing to compute from).
 
     Idempotent, checked *before* any classifier runs: a request already
     classified (a RequestClassificationHistoryCRUD row from SPAM_TFIDF,
     TFIDF or LLM already exists) is skipped outright. This matters more
     than the usual idempotency guard -- without it, a retry (RETRYABLE)
     would not just duplicate audit rows, it would call the LLM a second
-    time and bill for it again. This is also why the attempt rows and the
-    spam/category-department update are one transaction, committed
-    together at the end: if committing the attempts individually succeeded
-    but applying the result then failed, a retry would see the pipeline as
-    "already attempted" and skip it forever, permanently stranding a spam
-    verdict or found category that was never applied. Committing only once
-    means a failure anywhere in the try block leaves no trace at all, so
-    the idempotency guard lets the whole attempt run again from scratch.
+    time and bill for it again. Priority scoring gets no separate guard of
+    its own: it only ever runs nested inside the same already-guarded
+    attempt, in the same SAVEPOINT as the classification attempts and the
+    category/spam apply step, so it is covered by that single check the
+    same way the category apply step already was -- a second, dedicated
+    idempotency table for it would just be duplicating a guarantee this
+    structure already gives for free. This is also why the attempt rows,
+    the spam/category-department update, and the priority result are one
+    transaction, committed together at the end: if committing the attempts
+    individually succeeded but applying the rest then failed, a retry would
+    see the pipeline as "already attempted" and skip it forever, permanently
+    stranding a spam verdict, found category, or priority score that was
+    never applied. Committing only once means a failure anywhere in the try
+    block leaves no trace at all, so the idempotency guard lets the whole
+    attempt run again from scratch.
 
     A request is never lost over a classification failure: every classifier
     already turns its own ordinary failure modes into a clean abstain
@@ -268,19 +313,20 @@ async def classify_request_task(
     error, the training CSV being unreadable, an unexpected bug -- not a
     classifier's opinion.
 
-    The classifiers run with no transaction open: the category map is loaded
-    and the read transaction committed first, so a slow TF-IDF fit or
-    Anthropic call never holds a pooled connection while it waits. Only the
-    writes open one again. The attempts and the apply step run
-    inside a SAVEPOINT (db.begin_nested()): on failure it is rolled back to
-    automatically, which both discards only that work (not anything else
-    already flushed/committed on this session) and leaves the session
-    itself in a clean, usable state -- a DB-level error would otherwise
-    abort the whole transaction, which would make the SYSTEM insert below
-    fail too. The failure is then recorded as a SYSTEM row with the error
-    message and re-raised so RETRYABLE gets a chance to recover a transient
-    one. The request itself is left completely untouched either way, open
-    for an operator to classify (or a spam verdict to be reviewed) by hand.
+    The classifiers (and priority scoring's own urgency model) run with no
+    transaction open: the category map is loaded and the read transaction
+    committed first, so a slow TF-IDF fit or Anthropic call never holds a
+    pooled connection while it waits. Only the writes open one again. The
+    attempts and the apply steps run inside a SAVEPOINT (db.begin_nested()):
+    on failure it is rolled back to automatically, which both discards only
+    that work (not anything else already flushed/committed on this session)
+    and leaves the session itself in a clean, usable state -- a DB-level
+    error would otherwise abort the whole transaction, which would make the
+    SYSTEM insert below fail too. The failure is then recorded as a SYSTEM
+    row with the error message and re-raised so RETRYABLE gets a chance to
+    recover a transient one. The request itself is left completely
+    untouched either way, open for an operator to classify (or a spam
+    verdict to be reviewed) by hand.
     """
     result = await db.execute(
         select(Request).where(Request.id == request_id, Request.deleted_at.is_(None))
@@ -302,6 +348,21 @@ async def classify_request_task(
         classification = await HybridClassificationService.classify(
             description, category_ids
         )
+
+        # Priority scoring's own model call happens here, alongside
+        # classify()'s, not inside the SAVEPOINT below -- same reason: no
+        # slow or threaded call should hold a transaction open while it
+        # runs (see the docstring). asyncio.to_thread hands the fitted
+        # urgency model's prediction to a worker thread exactly like
+        # HybridClassificationService already does for its own classifiers.
+        priority_result: Optional[PriorityResult] = None
+        if not classification.is_spam and classification.final_category_id is not None:
+            category = await db.get(RequestCategory, classification.final_category_id)
+            if category is not None and category.default_priority is not None:
+                priority_result = await asyncio.to_thread(
+                    score_priority, description, category.default_priority
+                )
+
         async with db.begin_nested():
             for attempt in classification.attempts:
                 await RequestClassificationHistoryCRUD.record(
@@ -321,6 +382,19 @@ async def classify_request_task(
                 await _apply_classification_result(
                     request_id, classification.final_category_id, db, commit=False
                 )
+                if priority_result is not None:
+                    await RequestPriorityHistoryCRUD.record(
+                        request_id=request_id,
+                        base_priority=priority_result.base_priority,
+                        final_priority=priority_result.final_priority,
+                        db=db,
+                        predicted_urgency=priority_result.predicted_urgency,
+                        confidence=priority_result.confidence,
+                        commit=False,
+                    )
+                    await _apply_priority_result(
+                        request_id, priority_result, db, commit=False
+                    )
         await db.commit()
     except Exception as exc:
         logger.error("Classification failed for request %s: %s", request_id, exc)
