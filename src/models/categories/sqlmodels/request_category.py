@@ -15,6 +15,7 @@ class RequestCategoryBase(SQLModel):
 
     name: str = Field(max_length=100)
     default_department_id: Optional[str] = None
+    default_priority: Optional[int] = Field(default=None, ge=2, le=5)
 
 
 class RequestCategory(RequestCategoryBase, TableBase, table=True):
@@ -37,6 +38,19 @@ class RequestCategory(RequestCategoryBase, TableBase, table=True):
         ),
     )
 
+    # Baseline for priority scoring (issue #20 PR 7) to clip its urgency
+    # prediction around, on the same 2-5 scale as data/categories.json's
+    # per-sub-category default_priority and the labeled dataset's urgency
+    # column -- not Request.priority_score's own 0-100 scale, which is a
+    # separate, later concern (how a 2-5 priority level maps onto that
+    # range is priority scoring's decision to make, not this column's).
+    # round(mean(...)) of a category's sub_categories' values, since
+    # RequestCategory only exists at the top-level granularity those
+    # sub_categories are grouped under -- see
+    # scripts/seed_categories_and_departments.py, which computes and writes
+    # this on every (idempotent) run, same as default_department_id.
+    default_priority: Optional[int] = Field(default=None, ge=2, le=5, nullable=True)
+
     requests: List["Request"] = Relationship(
         back_populates="request_category",
         sa_relationship_kwargs=dict(lazy="noload"),
@@ -55,3 +69,4 @@ class RequestCategoryUpdate(SQLModel):
 
     name: Optional[str] = Field(default=None, max_length=100)
     default_department_id: Optional[str] = Field(default=None)
+    default_priority: Optional[int] = Field(default=None, ge=2, le=5)

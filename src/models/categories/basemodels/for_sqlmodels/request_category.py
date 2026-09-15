@@ -8,3 +8,4 @@ class RequestCategoryResponse(ResponseBase):
 
     name: str
     default_department_id: Optional[str] = None
+    default_priority: Optional[int] = None
