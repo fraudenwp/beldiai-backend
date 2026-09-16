@@ -13,6 +13,7 @@ from src.controllers import (
     request_category,
     request_file,
     request_type,
+    sla_policy,
     user,
 )
 
@@ -28,4 +29,5 @@ api_router.include_router(request_category.router)
 api_router.include_router(request_file.router)
 api_router.include_router(request_file.request_file_router)
 api_router.include_router(request_type.router)
+api_router.include_router(sla_policy.router)
 api_router.include_router(user.router)

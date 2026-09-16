@@ -28,6 +28,7 @@ from src.models.categories.sqlmodels.request_review_status_history import (
     RequestReviewStatusHistory,
 )
 from src.models.categories.sqlmodels.request_type import RequestType
+from src.models.categories.sqlmodels.sla_policy import SlaPolicy
 from src.models.categories.sqlmodels.user import User
 
 __all__ = [
@@ -44,6 +45,7 @@ __all__ = [
     "RequestResolutionStatusHistory",
     "RequestReviewStatusHistory",
     "RequestType",
+    "SlaPolicy",
     "TableBase",
     "User",
 ]

@@ -33,8 +33,10 @@ from src.models.categories.basemodels.response.request_history import (
 from src.models.categories.basemodels.response.request_notification import (
     RequestNotificationsResponse,
 )
+from src.models.categories.basemodels.response.sla import SlaStatusResponse
 from src.models.categories.basemodels.response.task import TaskEnqueuedResponse
 from src.models.categories.sqlmodels.request import RequestCreate, RequestUpdate
+from src.services.sla import SlaService
 from src.tasks.categories.request import (
     classify_request_task,
     cron_open_request_summary,
@@ -126,6 +128,27 @@ class RequestController:
         if request is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
         return request
+
+    @staticmethod
+    @router.get(
+        "/{request_id}/sla",
+        response_model=SlaStatusResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def read_request_sla(
+        request_id: str,
+        current_user: CurrentUser = Depends(
+            require_role(Role.STAFF, Role.ADMINISTRATOR)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        request = await RequestCRUD.read_request(request_id, db, current_user)
+        if request is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+        sla_status = await SlaService.calculate_request_sla(request_id, db)
+        if sla_status is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
+        return sla_status
 
     @staticmethod
     @router.post(
