@@ -219,9 +219,13 @@ async def test_update_request_does_not_record_when_category_unchanged(
     db_session.add(request_row)
     await db_session.flush()
 
+    # An unrelated field update (priority correction has its own audit
+    # trail on RequestPriorityHistory, tested in
+    # tests/test_request_priority_correction.py -- this test only needs a
+    # field that is *not* request_category_id).
     await RequestCRUD.update_request(
         request_row.id,
-        RequestUpdate(priority_score=75.0),
+        RequestUpdate(resolution_description="Ekip yönlendirildi."),
         db_session,
         admin,
         changed_by_administrator_id=admin.id,

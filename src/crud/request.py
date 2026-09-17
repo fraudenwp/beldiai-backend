@@ -28,12 +28,16 @@ from src.models.categories.sqlmodels.request_classification_history import (
 from src.models.categories.sqlmodels.request_department_assignment_history import (
     RequestDepartmentAssignmentHistory,
 )
+from src.models.categories.sqlmodels.request_priority_history import (
+    RequestPriorityHistory,
+)
 from src.models.categories.sqlmodels.request_resolution_status_history import (
     RequestResolutionStatusHistory,
 )
 from src.models.categories.sqlmodels.request_review_status_history import (
     RequestReviewStatusHistory,
 )
+from src.services.priority_scoring import _PRIORITY_SCALE
 from src.utils.current_user import CurrentUser
 from src.utils.tracking_code import generate_tracking_code
 
@@ -243,8 +247,22 @@ class RequestCRUD:
         is_spam had no such row at all: it has been PATCH-able since
         RequestUpdate gained the field, silently, with no way to tell a
         pipeline verdict apart from a later human correction.
+
+        final_priority is not itself a Request column (Request only has
+        priority_score), so unlike request_category_id/is_spam it cannot
+        flow through the generic UPDATE unmodified -- it is translated to
+        priority_score (level * _PRIORITY_SCALE, the same conversion
+        PriorityResult.priority_score applies) right here, before that
+        UPDATE runs, so the rest of this method's shape stays the same as
+        the two fields above it. RequestPriorityHistoryCRUD.record is not
+        reused for the audit row below: it always writes a fresh
+        base_priority-driven attempt, which is exactly what an operator
+        correction is not (see RequestPriorityHistory's own docstring).
         """
         payload = data.model_dump(exclude_unset=True)
+        requested_final_priority = payload.pop("final_priority", None)
+        if requested_final_priority is not None:
+            payload["priority_score"] = requested_final_priority * _PRIORITY_SCALE
         changed_by = {
             "changed_by_staff_id": changed_by_staff_id,
             "changed_by_administrator_id": changed_by_administrator_id,
@@ -335,6 +353,37 @@ class RequestCRUD:
                     request_id=request_id,
                     classifier_name=ClassifierName.OPERATOR,
                     overridden_is_spam=payload["is_spam"],
+                    overridden_by_staff_id=changed_by_staff_id,
+                    overridden_by_administrator_id=changed_by_administrator_id,
+                )
+            )
+
+        if (
+            requested_final_priority is not None
+            and payload["priority_score"] != previous.priority_score
+        ):
+            # Same reasoning as request_category_id/is_spam just above -- a
+            # human correcting the priority level is a scoring event, not
+            # just a field edit. Compared in score-space (priority_score),
+            # not by converting previous.priority_score back to a level:
+            # Request.priority_score defaults to 50.0 for a request the
+            # pipeline never scored (spam, no category found, not yet
+            # processed) -- not a multiple of 20, so round(50.0 / 20) would
+            # silently collide with level 2 (round-half-to-even rounds 2.5
+            # down to 2) and wrongly treat a genuine first-time correction
+            # to level 2 as a no-op. Comparing the exact score values has no
+            # such ambiguity. base_priority/predicted_urgency/confidence are
+            # left unset (None): there is no model baseline this correction
+            # was clipped from, see ck_priority_history_operator_actor and
+            # this row shape's own docstring on RequestPriorityHistory.
+            # final_priority is set (not left null) alongside
+            # overridden_final_priority so a reader never has to know which
+            # kind of row it is just to find out what the priority became.
+            await db.execute(
+                insert(RequestPriorityHistory).values(
+                    request_id=request_id,
+                    final_priority=requested_final_priority,
+                    overridden_final_priority=requested_final_priority,
                     overridden_by_staff_id=changed_by_staff_id,
                     overridden_by_administrator_id=changed_by_administrator_id,
                 )

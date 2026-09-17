@@ -200,7 +200,15 @@ class RequestUpdate(SQLModel):
     request_type_id: Optional[str] = Field(default=None)
     request_category_id: Optional[str] = Field(default=None)
     department_id: Optional[str] = Field(default=None)
-    priority_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    # Corrects Request.priority_score by level (1-5), not the raw 0-100
+    # score directly -- see src/services/priority_scoring.py's module
+    # docstring for why the rest of the system always thinks in levels, and
+    # RequestCRUD.update_request for the level -> score conversion. 1-5, not
+    # 2-5: level 1 (priority_score=20) is a real point on PriorityResult's
+    # own scale even though the urgency classifier's label floor makes it
+    # currently unreachable through the automated pipeline -- an operator's
+    # manual judgment should not be boxed into what the model can reach.
+    final_priority: Optional[int] = Field(default=None, ge=1, le=5)
     is_spam: Optional[bool] = Field(default=None)
     is_suspicious: Optional[bool] = Field(default=None)
     review_status: Optional[ReviewStatus] = Field(default=None)

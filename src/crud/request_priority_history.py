@@ -24,9 +24,9 @@ class RequestPriorityHistoryCRUD:
     @staticmethod
     async def record(
         request_id: str,
-        base_priority: int,
         final_priority: int,
         db: AsyncSession,
+        base_priority: Optional[int] = None,
         predicted_urgency: Optional[int] = None,
         confidence: Optional[float] = None,
         commit: bool = True,
@@ -34,6 +34,17 @@ class RequestPriorityHistoryCRUD:
         """Insert one row for one priority-scoring attempt. Never updates an
         existing row -- each attempt is its own fact, see the model
         docstring.
+
+        `base_priority` defaults to None only for signature symmetry with
+        the column itself (nullable since migration 94e304990efa, to allow
+        an operator-correction row with no model baseline -- see
+        RequestPriorityHistory's own docstring and
+        ck_priority_history_operator_actor); this method's only caller
+        (classify_request_task) always passes a real one, since an
+        operator correction is written directly in
+        RequestCRUD.update_request instead, never through here (that path
+        also needs to set overridden_final_priority/overridden_by_*, which
+        this method has no parameters for).
 
         `commit=False` lets a caller batch this insert into a larger
         transaction it controls (see classify_request_task, which must
