@@ -11,6 +11,7 @@ from src.constants.notification_event_type import NotificationEventType
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
 from src.constants.role import Role
+from src.constants.sla_status import SlaStatus
 from src.crud.request import RequestCRUD
 from src.crud.request_department_assignment_history import (
     RequestDepartmentAssignmentHistoryCRUD,
@@ -33,7 +34,10 @@ from src.models.categories.basemodels.response.request_history import (
 from src.models.categories.basemodels.response.request_notification import (
     RequestNotificationsResponse,
 )
-from src.models.categories.basemodels.response.sla import SlaStatusResponse
+from src.models.categories.basemodels.response.sla import (
+    SlaStatusResponse,
+    SlaViolationsResponse,
+)
 from src.models.categories.basemodels.response.task import TaskEnqueuedResponse
 from src.models.categories.sqlmodels.request import RequestCreate, RequestUpdate
 from src.services.sla import SlaService
@@ -112,6 +116,33 @@ class RequestController:
         if request is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "request-not-found")
         return request
+
+    @staticmethod
+    @router.get(
+        "/sla/violations",
+        response_model=SlaViolationsResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def read_sla_violations(
+        skip: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=1000),
+        status_filter: Optional[SlaStatus] = Query(None, alias="status"),
+        department_id: Optional[str] = Query(None),
+        request_category_id: Optional[str] = Query(None),
+        current_user: CurrentUser = Depends(
+            require_role(Role.STAFF, Role.ADMINISTRATOR)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        return await SlaService.get_sla_violations(
+            current_user=current_user,
+            db=db,
+            skip=skip,
+            limit=limit,
+            status_filter=status_filter,
+            department_id=department_id,
+            request_category_id=request_category_id,
+        )
 
     @staticmethod
     @router.get(

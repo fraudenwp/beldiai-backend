@@ -886,3 +886,179 @@ async def test_cron_sla_failure_leaves_retryable(
         req.id, skip=0, limit=10, db=db_session
     )
     assert updated_history.notifications[0].status == NotificationStatus.SENT
+
+
+# ==============================================================================
+# 5. Reporting Endpoints & Visibility Tests (Scoping, Filtering, Summary)
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_read_sla_violations_staff_visibility_isolation(
+    staff_client: AsyncClient,
+    department: Department,
+    db_session: AsyncSession,
+):
+    """Staff can only list SLA violations of their own department.
+
+    Other department's violations are strictly excluded from the list.
+    """
+    other_dept = Department(name="Diger Birim Violations", is_active=True)
+    db_session.add(other_dept)
+    await db_session.flush()
+
+    # Policy: 10h target
+    pol_own = SlaPolicy(
+        name="Own Dept Policy",
+        department_id=department.id,
+        target_hours=10,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+    pol_other = SlaPolicy(
+        name="Other Dept Policy",
+        department_id=other_dept.id,
+        target_hours=10,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+
+    created_long_ago = _utc_dt(day=1, hour=0)
+    # Own department breached request
+    req_own = Request(
+        id="req-own-viol",
+        department_id=department.id,
+        description="Own breached request",
+        tracking_code="TRK-OWN-V",
+        created_at=created_long_ago,
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    # Other department breached request
+    req_other = Request(
+        id="req-other-viol",
+        department_id=other_dept.id,
+        description="Other breached request",
+        tracking_code="TRK-OTH-V",
+        created_at=created_long_ago,
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    db_session.add_all([pol_own, pol_other, req_own, req_other])
+    await db_session.flush()
+
+    # Staff queries violations
+    res = await staff_client.get("/request/sla/violations")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total"] == 1
+    returned_ids = [item["request_id"] for item in data["items"]]
+    assert req_own.id in returned_ids
+    assert req_other.id not in returned_ids
+
+
+@pytest.mark.asyncio
+async def test_read_sla_violations_admin_sees_all(
+    admin_client: AsyncClient,
+    db_session: AsyncSession,
+):
+    """Administrators can list SLA violations across all departments."""
+    dept1 = Department(name="Dept 1 Admin Viol", is_active=True)
+    dept2 = Department(name="Dept 2 Admin Viol", is_active=True)
+    db_session.add_all([dept1, dept2])
+    await db_session.flush()
+
+    pol = SlaPolicy(
+        name="Global 10h",
+        target_hours=10,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+    created_long_ago = _utc_dt(day=1, hour=0)
+    req1 = Request(
+        id="req-adm-v1",
+        department_id=dept1.id,
+        description="Dept 1 request",
+        tracking_code="TRK-ADM-V1",
+        created_at=created_long_ago,
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    req2 = Request(
+        id="req-adm-v2",
+        department_id=dept2.id,
+        description="Dept 2 request",
+        tracking_code="TRK-ADM-V2",
+        created_at=created_long_ago,
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    db_session.add_all([pol, req1, req2])
+    await db_session.flush()
+
+    res = await admin_client.get("/request/sla/violations")
+    assert res.status_code == 200
+    data = res.json()
+    returned_ids = [item["request_id"] for item in data["items"]]
+    assert req1.id in returned_ids
+    assert req2.id in returned_ids
+
+
+@pytest.mark.asyncio
+async def test_read_sla_violations_citizen_forbidden(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    """Citizens cannot access SLA violation reports (403 Forbidden)."""
+    citizen = User(
+        username="citizen_sla_viol",
+        email="citizen_sla_viol@example.com",
+        full_name="Citizen User Viol",
+        is_active=True,
+        password_hash=hash_password("citizen-pass"),
+    )
+    db_session.add(citizen)
+    await db_session.flush()
+
+    token = create_access_token(citizen.id, Role.CITIZEN)
+    client.headers["Authorization"] = f"Bearer {token}"
+
+    res = await client.get("/request/sla/violations")
+    assert res.status_code == 403
+    assert res.json()["detail"] == "insufficient-role"
+
+
+@pytest.mark.asyncio
+async def test_read_sla_report_summary(
+    admin_client: AsyncClient,
+    db_session: AsyncSession,
+):
+    """Admin can fetch executive SLA summary report showing compliance metrics."""
+    dept = Department(name="Rapor Dept", is_active=True)
+    db_session.add(dept)
+    await db_session.flush()
+
+    pol = SlaPolicy(
+        name="Rapor Policy",
+        department_id=dept.id,
+        target_hours=10,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+    req_breached = Request(
+        id="req-rep-breached",
+        department_id=dept.id,
+        description="Overdue request",
+        tracking_code="TRK-REP-B",
+        created_at=_utc_dt(day=1, hour=0),
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    db_session.add_all([pol, req_breached])
+    await db_session.flush()
+
+    res = await admin_client.get("/report/sla")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_evaluated"] >= 1
+    assert data["breached_count"] >= 1
+    assert "departments" in data

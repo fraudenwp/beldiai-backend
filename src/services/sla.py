@@ -1,23 +1,34 @@
 """Service layer: SLA calculation engine and resolution rules."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Union
+from typing import Dict, List, Optional, Union
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import select
 
 from src.constants.resolution_status import ResolutionStatus
+from src.constants.role import Role
 from src.constants.sla_status import SlaStatus
 from src.crud.sla_policy import SlaPolicyCRUD
 from src.models.categories.basemodels.for_sqlmodels.sla_policy import (
     SlaPolicyResponse,
 )
-from src.models.categories.basemodels.response.sla import SlaStatusResponse
+from src.models.categories.basemodels.response.sla import (
+    DepartmentSlaBreakdown,
+    SlaReportSummaryResponse,
+    SlaStatusResponse,
+    SlaViolationItemResponse,
+    SlaViolationsResponse,
+)
+from src.models.categories.sqlmodels.department import Department
+from src.models.categories.sqlmodels.department_staff import DepartmentStaff
 from src.models.categories.sqlmodels.request import Request
+from src.models.categories.sqlmodels.request_category import RequestCategory
 from src.models.categories.sqlmodels.request_resolution_status_history import (
     RequestResolutionStatusHistory,
 )
 from src.models.categories.sqlmodels.sla_policy import SlaPolicy
+from src.utils.current_user import CurrentUser
 from src.utils.timestamps import _as_utc
 
 
@@ -192,4 +203,251 @@ class SlaService:
             policy=policy,
             as_of=as_of,
             stopped_at=stopped_at,
+        )
+
+    @staticmethod
+    def _match_policy_in_memory(
+        department_id: Optional[str],
+        request_category_id: Optional[str],
+        policies: List[SlaPolicy],
+    ) -> Optional[SlaPolicy]:
+        """Find best-matching SLA policy from preloaded list using resolution hierarchy."""
+        if department_id and request_category_id:
+            for p in policies:
+                if (
+                    p.department_id == department_id
+                    and p.request_category_id == request_category_id
+                ):
+                    return p
+
+        if request_category_id:
+            for p in policies:
+                if (
+                    p.request_category_id == request_category_id
+                    and p.department_id is None
+                ):
+                    return p
+
+        if department_id:
+            for p in policies:
+                if p.department_id == department_id and p.request_category_id is None:
+                    return p
+
+        for p in policies:
+            if p.department_id is None and p.request_category_id is None:
+                return p
+
+        return None
+
+    @staticmethod
+    async def get_sla_violations(
+        current_user: CurrentUser,
+        db: AsyncSession,
+        *,
+        skip: int = 0,
+        limit: int = 100,
+        status_filter: Optional[SlaStatus] = None,
+        department_id: Optional[str] = None,
+        request_category_id: Optional[str] = None,
+        as_of: Optional[datetime] = None,
+    ) -> SlaViolationsResponse:
+        """Fetch ongoing requests violating or approaching their SLA target.
+
+        Enforces department visibility scoping:
+        - Staff only see requests belonging to their assigned department.
+        - Administrators can see across all departments or filter as desired.
+        """
+        # 1. Enforce visibility scoping
+        effective_department_id = department_id
+        if current_user.role == Role.STAFF:
+            staff = await db.get(DepartmentStaff, current_user.id)
+            if staff is None or staff.department_id is None:
+                return SlaViolationsResponse(total=0, items=[])
+            if department_id is not None and department_id != staff.department_id:
+                return SlaViolationsResponse(total=0, items=[])
+            effective_department_id = staff.department_id
+
+        # 2. Query ongoing requests
+        conditions = [
+            Request.deleted_at.is_(None),
+            Request.resolution_status == ResolutionStatus.ONGOING,
+        ]
+        if effective_department_id is not None:
+            conditions.append(Request.department_id == effective_department_id)
+        if request_category_id is not None:
+            conditions.append(Request.request_category_id == request_category_id)
+
+        req_stmt = select(Request).where(*conditions).order_by(Request.created_at.asc())
+        requests: List[Request] = list((await db.execute(req_stmt)).scalars().all())
+        if not requests:
+            return SlaViolationsResponse(total=0, items=[])
+
+        # 3. Preload active policies
+        pol_stmt = select(SlaPolicy).where(
+            SlaPolicy.deleted_at.is_(None),
+            SlaPolicy.is_active.is_(True),
+        )
+        policies: List[SlaPolicy] = list((await db.execute(pol_stmt)).scalars().all())
+
+        # 4. Preload department and category names for rich presentation
+        dept_stmt = select(Department).where(Department.deleted_at.is_(None))
+        dept_map: Dict[str, str] = {
+            d.id: d.name for d in (await db.execute(dept_stmt)).scalars().all()
+        }
+
+        cat_stmt = select(RequestCategory).where(RequestCategory.deleted_at.is_(None))
+        cat_map: Dict[str, str] = {
+            c.id: c.name for c in (await db.execute(cat_stmt)).scalars().all()
+        }
+
+        # 5. Evaluate SLA status for each request
+        matching_items: List[SlaViolationItemResponse] = []
+        for req in requests:
+            matched_policy = SlaService._match_policy_in_memory(
+                req.department_id, req.request_category_id, policies
+            )
+            sla = SlaService.calculate_sla(req, matched_policy, as_of=as_of)
+            if sla is None:
+                continue
+
+            # Filtering by status
+            if status_filter is not None:
+                if sla.status != status_filter:
+                    continue
+            else:
+                # Default for violations endpoint: approaching or breached
+                if sla.status not in (SlaStatus.APPROACHING, SlaStatus.BREACHED):
+                    continue
+
+            item = SlaViolationItemResponse(
+                request_id=req.id,
+                tracking_code=req.tracking_code,
+                description=req.description,
+                department_id=req.department_id,
+                department_name=dept_map.get(req.department_id or ""),
+                request_category_id=req.request_category_id,
+                category_name=cat_map.get(req.request_category_id or ""),
+                status=sla.status,
+                policy_id=sla.policy_id,
+                policy_name=sla.policy_name,
+                target_hours=sla.target_hours,
+                started_at=sla.started_at,
+                deadline=sla.deadline,
+                elapsed_seconds=sla.elapsed_seconds,
+                remaining_seconds=sla.remaining_seconds,
+                breached_by_seconds=sla.breached_by_seconds,
+                percentage_elapsed=sla.percentage_elapsed,
+            )
+            matching_items.append(item)
+
+        # Sort: BREACHED first (most overdue first), then APPROACHING (closest to deadline first)
+        matching_items.sort(
+            key=lambda x: (
+                0 if x.status == SlaStatus.BREACHED else 1,
+                -(x.breached_by_seconds or 0)
+                if x.status == SlaStatus.BREACHED
+                else (x.remaining_seconds or 0),
+            )
+        )
+
+        total = len(matching_items)
+        paged_items = matching_items[skip : skip + limit]
+        return SlaViolationsResponse(total=total, items=paged_items)
+
+    @staticmethod
+    async def get_sla_summary_report(
+        current_user: CurrentUser,
+        db: AsyncSession,
+        *,
+        as_of: Optional[datetime] = None,
+    ) -> SlaReportSummaryResponse:
+        """Executive summary of SLA compliance across all ongoing requests."""
+        # 1. Preload active policies
+        pol_stmt = select(SlaPolicy).where(
+            SlaPolicy.deleted_at.is_(None),
+            SlaPolicy.is_active.is_(True),
+        )
+        policies: List[SlaPolicy] = list((await db.execute(pol_stmt)).scalars().all())
+
+        # 2. Preload ongoing requests
+        req_stmt = select(Request).where(
+            Request.deleted_at.is_(None),
+            Request.resolution_status == ResolutionStatus.ONGOING,
+        )
+        requests: List[Request] = list((await db.execute(req_stmt)).scalars().all())
+
+        # 3. Preload departments
+        dept_stmt = select(Department).where(Department.deleted_at.is_(None))
+        dept_map: Dict[str, str] = {
+            d.id: d.name for d in (await db.execute(dept_stmt)).scalars().all()
+        }
+
+        # Track department stats: {dept_id: {"total": 0, "compliant": 0, "approaching": 0, "breached": 0}}
+        dept_stats: Dict[Optional[str], Dict[str, int]] = {}
+        total_eval = 0
+        compliant_total = 0
+        approaching_total = 0
+        breached_total = 0
+
+        for req in requests:
+            matched_policy = SlaService._match_policy_in_memory(
+                req.department_id, req.request_category_id, policies
+            )
+            sla = SlaService.calculate_sla(req, matched_policy, as_of=as_of)
+            if sla is None or sla.status == SlaStatus.NO_POLICY:
+                continue
+
+            total_eval += 1
+            d_id = req.department_id
+            if d_id not in dept_stats:
+                dept_stats[d_id] = {
+                    "total": 0,
+                    "compliant": 0,
+                    "approaching": 0,
+                    "breached": 0,
+                }
+            dept_stats[d_id]["total"] += 1
+
+            if sla.status == SlaStatus.COMPLIANT:
+                compliant_total += 1
+                dept_stats[d_id]["compliant"] += 1
+            elif sla.status == SlaStatus.APPROACHING:
+                approaching_total += 1
+                dept_stats[d_id]["approaching"] += 1
+            elif sla.status == SlaStatus.BREACHED:
+                breached_total += 1
+                dept_stats[d_id]["breached"] += 1
+
+        overall_compliance_rate = (
+            round((compliant_total / total_eval) * 100.0, 1)
+            if total_eval > 0
+            else 100.0
+        )
+
+        dept_breakdowns: List[DepartmentSlaBreakdown] = []
+        for d_id, stats in dept_stats.items():
+            tot = stats["total"]
+            comp = stats["compliant"]
+            rate = round((comp / tot) * 100.0, 1) if tot > 0 else 100.0
+            dept_breakdowns.append(
+                DepartmentSlaBreakdown(
+                    department_id=d_id,
+                    department_name=dept_map.get(d_id or "", "Atanmamış"),
+                    total_requests=tot,
+                    compliant_count=comp,
+                    approaching_count=stats["approaching"],
+                    breached_count=stats["breached"],
+                    compliance_rate=rate,
+                )
+            )
+
+        dept_breakdowns.sort(key=lambda x: x.compliance_rate)
+
+        return SlaReportSummaryResponse(
+            total_evaluated=total_eval,
+            compliant_count=compliant_total,
+            approaching_count=approaching_total,
+            breached_count=breached_total,
+            compliance_rate=overall_compliance_rate,
+            departments=dept_breakdowns,
         )
