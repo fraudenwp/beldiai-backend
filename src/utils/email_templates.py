@@ -99,3 +99,83 @@ def render_resolution_status_email(
             f"{municipality_name}\n"
         )
     return subject, body
+
+
+def render_sla_warning_email(
+    tracking_code: str,
+    department_name: str,
+    target_hours: int,
+    municipality_name: str,
+    remaining_seconds: Optional[int] = None,
+) -> Tuple[str, str]:
+    """Subject and body for a warning that a request is approaching its SLA deadline."""
+    subject = (
+        f"[{municipality_name}] [SLA Uyarısı] {tracking_code} Takip Nolu "
+        "Talep Hedef Süresine Yaklaşıyor"
+    )
+    remaining_text = ""
+    if remaining_seconds is not None and remaining_seconds > 0:
+        rem_hours = remaining_seconds / 3600.0
+        remaining_text = f"Kalan Yaklaşık Süre: {rem_hours:.1f} saat\n"
+
+    body = (
+        "Sayın İlgili,\n"
+        "\n"
+        f"{tracking_code} takip numaralı talep için belirlenen {target_hours} saatlik "
+        "çözüm süresi hedefinin uyarı eşiğine ulaşılmıştır.\n"
+        "\n"
+        f"İlgili Birim: {department_name}\n"
+        f"Hedef Yanıt Süresi: {target_hours} saat\n"
+        f"{remaining_text}\n"
+        "Talebin hedef süresi aşılmadan önce ivedilikle incelenmesi ve "
+        "işlemlerin tamamlanması rica olunur.\n"
+        "\n"
+        "İyi çalışmalar dileriz.\n"
+        f"{municipality_name} - SLA Takip Sistemi\n"
+    )
+    return subject, body
+
+
+def render_sla_breach_email(
+    tracking_code: str,
+    department_name: str,
+    target_hours: int,
+    municipality_name: str,
+    breached_by_seconds: Optional[int] = None,
+    is_admin: bool = False,
+) -> Tuple[str, str]:
+    """Subject and body when a request has breached its SLA response target."""
+    role_prefix = "[YÖNETİCİ BİLGİLENDİRME] " if is_admin else ""
+    subject = (
+        f"[{municipality_name}] [SLA İhlali] {role_prefix}{tracking_code} Takip Nolu "
+        "Talep Hedef Süresini Aştı"
+    )
+    overdue_text = ""
+    if breached_by_seconds is not None and breached_by_seconds > 0:
+        over_hours = breached_by_seconds / 3600.0
+        overdue_text = f"Hedef Aşım Süresi: Yaklaşık {over_hours:.1f} saat gecikmede\n"
+
+    escalation_note = (
+        "NOT: Bu bildirim, hedef süresi aşılmış talep için amir/yönetici "
+        "eskalasyonu kapsamında tarafınıza iletilmiştir.\n\n"
+        if is_admin
+        else ""
+    )
+
+    body = (
+        "Sayın Yetkili,\n"
+        "\n"
+        f"{tracking_code} takip numaralı talep için tanımlanan {target_hours} saatlik "
+        "yanıt süresi hedefi aşılmıştır (SLA İhlali).\n"
+        "\n"
+        f"İlgili Birim: {department_name}\n"
+        f"Hedef Süre: {target_hours} saat\n"
+        f"{overdue_text}\n"
+        f"{escalation_note}"
+        "Gecikmede olan talebin durumunu sistem üzerinden ivedilikle inceleyiniz ve "
+        "sonuçlandırılmasını sağlayınız.\n"
+        "\n"
+        "İyi çalışmalar dileriz.\n"
+        f"{municipality_name} - SLA Takip Sistemi\n"
+    )
+    return subject, body

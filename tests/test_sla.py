@@ -1,19 +1,25 @@
 """Tests for SLA definition, calculation engine, and policy management."""
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.constants.notification_event_type import NotificationEventType
+from src.constants.notification_status import NotificationStatus
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.role import Role
 from src.constants.sla_status import SlaStatus
+from src.crud.request_notification import RequestNotificationCRUD
 from src.crud.sla_policy import SlaPolicyCRUD
 from src.models.categories.basemodels.for_sqlmodels.sla_policy import (
     SlaPolicyResponse,
 )
+from src.models.categories.sqlmodels.administrator import Administrator
 from src.models.categories.sqlmodels.department import Department
+from src.models.categories.sqlmodels.department_staff import DepartmentStaff
 from src.models.categories.sqlmodels.request import Request
 from src.models.categories.sqlmodels.request_category import RequestCategory
 from src.models.categories.sqlmodels.sla_policy import (
@@ -22,7 +28,11 @@ from src.models.categories.sqlmodels.sla_policy import (
     SlaPolicyUpdate,
 )
 from src.models.categories.sqlmodels.user import User
+from src.services.email import EmailService
 from src.services.sla import SlaService
+from src.tasks.categories.request import (
+    cron_check_sla_violations,
+)
 from src.utils.password import hash_password
 from src.utils.token import create_access_token
 
@@ -525,3 +535,354 @@ async def test_read_request_sla_citizen_forbidden(
     res = await client.get(f"/request/{req.id}/sla")
     assert res.status_code == 403
     assert res.json()["detail"] == "insufficient-role"
+
+
+# ==============================================================================
+# 4. Cron Task & Graduated Alert Tests (Idempotency, Escalation, Freezing)
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_cron_sla_warning_approaching_alerts_staff(
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """When a request reaches the 80% threshold (APPROACHING),
+
+    the cron task sends a warning email to the department staff.
+    """
+    mock_send = AsyncMock()
+    monkeypatch.setattr(EmailService, "send_email", mock_send)
+
+    dept = Department(name="Fen Isleri Cron Dept", is_active=True)
+    db_session.add(dept)
+    await db_session.flush()
+
+    staff = DepartmentStaff(
+        department_id=dept.id,
+        first_name="Ali",
+        last_name="Demir",
+        email="ali.demir@belediye.gov.tr",
+        is_active=True,
+        password_hash=hash_password("staffpass"),
+    )
+    admin = Administrator(
+        first_name="Kemal",
+        last_name="Mudur",
+        email="kemal.mudur@belediye.gov.tr",
+        is_active=True,
+        password_hash=hash_password("adminpass"),
+    )
+    policy = SlaPolicy(
+        name="10h Policy",
+        department_id=dept.id,
+        target_hours=10,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+    created_at = _utc_dt(hour=0)
+    req = Request(
+        id="req-warn-1",
+        department_id=dept.id,
+        description="Pothole in street",
+        tracking_code="TRK-WARN1",
+        created_at=created_at,
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    db_session.add_all([staff, admin, policy, req])
+    await db_session.flush()
+
+    # 8.5 hours elapsed -> 85% elapsed (between 80% and 100% -> APPROACHING)
+    as_of = created_at + timedelta(hours=8, minutes=30)
+    dispatched = await cron_check_sla_violations(
+        dispatch_async=False, as_of=as_of, db=db_session
+    )
+
+    assert dispatched == 1
+    assert mock_send.await_count == 1
+    call_args = mock_send.await_args
+    assert call_args.kwargs["to_email"] == "ali.demir@belediye.gov.tr"
+    assert "SLA Uyarısı" in call_args.kwargs["subject"]
+    assert "TRK-WARN1" in call_args.kwargs["subject"]
+
+    # Verify notification audit row in DB
+    history = await RequestNotificationCRUD.read_notifications(
+        req.id, skip=0, limit=10, db=db_session
+    )
+    assert history.total == 1
+    assert history.notifications[0].event_type == NotificationEventType.SLA_WARNING
+    assert history.notifications[0].status == NotificationStatus.SENT
+    assert (
+        history.notifications[0].idempotency_key
+        == f"sla:warning:{req.id}:{staff.email}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_cron_sla_breach_alerts_both_staff_and_admin(
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """When a request exceeds 100% target (BREACHED),
+
+    the cron task sends breach alerts to BOTH the department staff AND administrators.
+    """
+    mock_send = AsyncMock()
+    monkeypatch.setattr(EmailService, "send_email", mock_send)
+
+    dept = Department(name="Zabita Cron Dept", is_active=True)
+    db_session.add(dept)
+    await db_session.flush()
+
+    staff = DepartmentStaff(
+        department_id=dept.id,
+        first_name="Zeynep",
+        last_name="Kaya",
+        email="zeynep.staff@belediye.gov.tr",
+        is_active=True,
+        password_hash=hash_password("staffpass"),
+    )
+    admin = Administrator(
+        first_name="Ahmet",
+        last_name="Baskan",
+        email="ahmet.baskan@belediye.gov.tr",
+        is_active=True,
+        password_hash=hash_password("adminpass"),
+    )
+    policy = SlaPolicy(
+        name="24h Policy",
+        department_id=dept.id,
+        target_hours=24,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+    created_at = _utc_dt(day=1, hour=10)
+    req = Request(
+        id="req-breach-1",
+        department_id=dept.id,
+        description="Noise complaint",
+        tracking_code="TRK-BREACH1",
+        created_at=created_at,
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    db_session.add_all([staff, admin, policy, req])
+    await db_session.flush()
+
+    # 30 hours elapsed -> 30 > 24 -> BREACHED
+    as_of = created_at + timedelta(hours=30)
+    dispatched = await cron_check_sla_violations(
+        dispatch_async=False, as_of=as_of, db=db_session
+    )
+
+    # 1 alert to staff, 1 alert to admin -> total 2
+    assert dispatched == 2
+    assert mock_send.await_count == 2
+
+    recipient_emails = [c.kwargs["to_email"] for c in mock_send.await_args_list]
+    assert "zeynep.staff@belediye.gov.tr" in recipient_emails
+    assert "ahmet.baskan@belediye.gov.tr" in recipient_emails
+
+    # Verify audit rows in DB
+    history = await RequestNotificationCRUD.read_notifications(
+        req.id, skip=0, limit=10, db=db_session
+    )
+    assert history.total == 2
+    event_types = {n.event_type for n in history.notifications}
+    assert NotificationEventType.SLA_BREACH_STAFF in event_types
+    assert NotificationEventType.SLA_BREACH_ADMIN in event_types
+
+
+@pytest.mark.asyncio
+async def test_cron_sla_idempotency_second_run_produces_no_duplicate_emails(
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """Running the cron task twice for the same ongoing breach produces ZERO new emails
+
+    on the second run (idempotency key prevents duplicate sends).
+    """
+    mock_send = AsyncMock()
+    monkeypatch.setattr(EmailService, "send_email", mock_send)
+
+    dept = Department(name="Park Bahceler Dept", is_active=True)
+    db_session.add(dept)
+    await db_session.flush()
+
+    staff = DepartmentStaff(
+        department_id=dept.id,
+        first_name="Hasan",
+        last_name="Cicek",
+        email="hasan.cicek@belediye.gov.tr",
+        is_active=True,
+        password_hash=hash_password("staffpass"),
+    )
+    admin = Administrator(
+        first_name="Selahattin",
+        last_name="Amir",
+        email="selahattin.amir@belediye.gov.tr",
+        is_active=True,
+        password_hash=hash_password("adminpass"),
+    )
+    policy = SlaPolicy(
+        name="12h Policy",
+        department_id=dept.id,
+        target_hours=12,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+    created_at = _utc_dt(day=1, hour=8)
+    req = Request(
+        id="req-idem-1",
+        department_id=dept.id,
+        description="Broken swing",
+        tracking_code="TRK-IDEM1",
+        created_at=created_at,
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    db_session.add_all([staff, admin, policy, req])
+    await db_session.flush()
+
+    # First cron run (breached at 15 hours)
+    as_of_day1 = created_at + timedelta(hours=15)
+    first_run = await cron_check_sla_violations(
+        dispatch_async=False, as_of=as_of_day1, db=db_session
+    )
+    assert first_run == 2
+    assert mock_send.await_count == 2
+
+    # Second cron run next morning (breach continues, 39 hours elapsed)
+    as_of_day2 = created_at + timedelta(hours=39)
+    second_run = await cron_check_sla_violations(
+        dispatch_async=False, as_of=as_of_day2, db=db_session
+    )
+
+    # ZERO new dispatches, mock_send await_count remains 2!
+    assert second_run == 0
+    assert mock_send.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_cron_sla_resolved_request_produces_no_alerts(
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """Resolved or closed requests must never trigger SLA warning or breach alerts."""
+    mock_send = AsyncMock()
+    monkeypatch.setattr(EmailService, "send_email", mock_send)
+
+    dept = Department(name="Temizlik Dept", is_active=True)
+    db_session.add(dept)
+    await db_session.flush()
+
+    staff = DepartmentStaff(
+        department_id=dept.id,
+        first_name="Murat",
+        last_name="Can",
+        email="murat.staff@belediye.gov.tr",
+        is_active=True,
+        password_hash=hash_password("staffpass"),
+    )
+    policy = SlaPolicy(
+        name="6h Policy",
+        department_id=dept.id,
+        target_hours=6,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+    # Request is RESOLVED
+    req = Request(
+        id="req-resolved-cron",
+        department_id=dept.id,
+        description="Cleaned street",
+        tracking_code="TRK-RES-CRON",
+        created_at=_utc_dt(day=1, hour=8),
+        resolution_status=ResolutionStatus.RESOLVED,
+    )
+    db_session.add_all([staff, policy, req])
+    await db_session.flush()
+
+    as_of_future = _utc_dt(day=10, hour=12)
+    dispatched = await cron_check_sla_violations(
+        dispatch_async=False, as_of=as_of_future, db=db_session
+    )
+
+    assert dispatched == 0
+    assert mock_send.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_cron_sla_failure_leaves_retryable(
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """If email delivery fails, status is marked FAILED,
+
+    and the next cron run will re-attempt delivery.
+    """
+    mock_send = AsyncMock(side_effect=RuntimeError("SMTP connection dropped"))
+    monkeypatch.setattr(EmailService, "send_email", mock_send)
+
+    dept = Department(name="Fen Fail Dept", is_active=True)
+    db_session.add(dept)
+    await db_session.flush()
+
+    staff = DepartmentStaff(
+        department_id=dept.id,
+        first_name="Serkan",
+        last_name="Genc",
+        email="serkan.staff@belediye.gov.tr",
+        is_active=True,
+        password_hash=hash_password("staffpass"),
+    )
+    policy = SlaPolicy(
+        name="10h Fail Policy",
+        department_id=dept.id,
+        target_hours=10,
+        warning_threshold_percentage=80,
+        is_active=True,
+        created_at=_utc_dt(),
+    )
+    created_at = _utc_dt(hour=0)
+    req = Request(
+        id="req-fail-1",
+        department_id=dept.id,
+        description="Road repair",
+        tracking_code="TRK-FAIL1",
+        created_at=created_at,
+        resolution_status=ResolutionStatus.ONGOING,
+    )
+    db_session.add_all([staff, policy, req])
+    await db_session.flush()
+
+    as_of = created_at + timedelta(hours=9)
+    # Delivery fails and raises inside task, caught during execution
+    with pytest.raises(RuntimeError, match="SMTP connection dropped"):
+        await cron_check_sla_violations(
+            dispatch_async=False, as_of=as_of, db=db_session
+        )
+
+    # Check that notification was recorded as FAILED
+    history = await RequestNotificationCRUD.read_notifications(
+        req.id, skip=0, limit=10, db=db_session
+    )
+    assert history.total == 1
+    assert history.notifications[0].status == NotificationStatus.FAILED
+
+    # Now SMTP is restored
+    mock_send_success = AsyncMock()
+    monkeypatch.setattr(EmailService, "send_email", mock_send_success)
+
+    # Next cron run should retry the failed notification
+    retried = await cron_check_sla_violations(
+        dispatch_async=False, as_of=as_of, db=db_session
+    )
+    assert retried == 1
+    assert mock_send_success.await_count == 1
+    updated_history = await RequestNotificationCRUD.read_notifications(
+        req.id, skip=0, limit=10, db=db_session
+    )
+    assert updated_history.notifications[0].status == NotificationStatus.SENT
