@@ -106,14 +106,35 @@ async def request_row(db_session: AsyncSession) -> Request:
 
 
 def _result(
-    final_category_id, final_classifier_name=None, attempts=None, is_spam=False
+    final_category_id,
+    final_classifier_name=None,
+    attempts=None,
+    is_spam=False,
+    is_suspicious=False,
 ) -> ClassificationResult:
     return ClassificationResult(
         attempts=attempts or [],
         final_classifier_name=final_classifier_name,
         final_category_id=final_category_id,
         is_spam=is_spam,
+        is_suspicious=is_suspicious,
     )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _mock_department_assigned_notification(monkeypatch):
+    """classify_request_task now enqueues notify_request_department_assigned_task
+    after an automatic department assignment (see the task's own docstring)
+    -- default every test below to a no-op mock of that .kiq() enqueue so
+    tests that don't care about it (nearly all of them) never depend on a
+    real broker/Redis connection being reachable. The dedicated tests below
+    that do care read this same mock rather than installing a second one.
+    """
+    mock = AsyncMock()
+    monkeypatch.setattr(
+        request_task_module.notify_request_department_assigned_task, "kiq", mock
+    )
+    return mock
 
 
 @pytest.mark.asyncio
@@ -167,6 +188,58 @@ async def test_applies_final_category_and_department(
     assert assignment.department_id == department.id
     assert assignment.changed_by_staff_id is None
     assert assignment.changed_by_administrator_id is None
+
+
+@pytest.mark.asyncio
+async def test_automatic_department_assignment_enqueues_notification(
+    db_session: AsyncSession,
+    request_row: Request,
+    category: RequestCategory,
+    department: Department,
+    monkeypatch,
+    _mock_department_assigned_notification,
+):
+    attempt = ClassificationAttempt(
+        classifier_name=ClassifierName.TFIDF, category_id=category.id, confidence=0.9
+    )
+    mock_classify = AsyncMock(
+        return_value=_result(category.id, ClassifierName.TFIDF, [attempt])
+    )
+    monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
+
+    await classify_request_task(request_row.id, db=db_session)
+
+    _mock_department_assigned_notification.assert_awaited_once_with(
+        request_row.id, department.id
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_department_found_enqueues_no_notification(
+    db_session: AsyncSession,
+    request_row: Request,
+    monkeypatch,
+    _mock_department_assigned_notification,
+):
+    category_without_department = RequestCategory(name="Diğer (bildirimsiz)")
+    db_session.add(category_without_department)
+    await db_session.flush()
+
+    attempt = ClassificationAttempt(
+        classifier_name=ClassifierName.TFIDF,
+        category_id=category_without_department.id,
+        confidence=0.9,
+    )
+    mock_classify = AsyncMock(
+        return_value=_result(
+            category_without_department.id, ClassifierName.TFIDF, [attempt]
+        )
+    )
+    monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
+
+    await classify_request_task(request_row.id, db=db_session)
+
+    _mock_department_assigned_notification.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -512,6 +585,77 @@ async def test_classifiers_run_without_an_open_db_transaction(
 # category has a default_priority configured -- see
 # src/services/priority_scoring.py and this task's own docstring.
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_is_suspicious_applied_alongside_found_category(
+    db_session: AsyncSession,
+    request_row: Request,
+    category: RequestCategory,
+    department: Department,
+    monkeypatch,
+):
+    attempt = ClassificationAttempt(
+        classifier_name=ClassifierName.TFIDF, category_id=category.id, confidence=0.9
+    )
+    mock_classify = AsyncMock(
+        return_value=_result(
+            category.id, ClassifierName.TFIDF, [attempt], is_suspicious=True
+        )
+    )
+    monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
+
+    await classify_request_task(request_row.id, db=db_session)
+
+    await db_session.refresh(request_row)
+    assert request_row.is_suspicious is True
+    assert request_row.is_spam is False
+    # is_suspicious never blocks the ordinary category/department flow.
+    assert request_row.request_category_id == category.id
+    assert request_row.department_id == department.id
+
+
+@pytest.mark.asyncio
+async def test_is_suspicious_applied_when_no_category_found(
+    db_session: AsyncSession, request_row: Request, monkeypatch
+):
+    attempts = [
+        ClassificationAttempt(
+            classifier_name=ClassifierName.TFIDF, category_id=None, confidence=0.2
+        ),
+        ClassificationAttempt(
+            classifier_name=ClassifierName.LLM, category_id=None, confidence=0.5
+        ),
+    ]
+    mock_classify = AsyncMock(return_value=_result(None, None, attempts, is_suspicious=True))
+    monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
+
+    await classify_request_task(request_row.id, db=db_session)
+
+    await db_session.refresh(request_row)
+    assert request_row.is_suspicious is True
+    assert request_row.request_category_id is None
+
+
+@pytest.mark.asyncio
+async def test_is_suspicious_stays_false_by_default(
+    db_session: AsyncSession,
+    request_row: Request,
+    category: RequestCategory,
+    monkeypatch,
+):
+    attempt = ClassificationAttempt(
+        classifier_name=ClassifierName.TFIDF, category_id=category.id, confidence=0.9
+    )
+    mock_classify = AsyncMock(
+        return_value=_result(category.id, ClassifierName.TFIDF, [attempt])
+    )
+    monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
+
+    await classify_request_task(request_row.id, db=db_session)
+
+    await db_session.refresh(request_row)
+    assert request_row.is_suspicious is False
 
 
 @pytest.mark.asyncio

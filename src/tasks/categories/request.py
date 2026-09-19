@@ -170,7 +170,7 @@ async def notify_request_created_task(
 
 async def _apply_classification_result(
     request_id: str, category_id: str, db: AsyncSession, *, commit: bool = True
-) -> None:
+) -> Optional[str]:
     """Set Request.request_category_id (and, if the category has one,
     department_id too), journaling the department change the same way a
     human reassignment would (RequestCRUD.update_request) -- both
@@ -178,6 +178,13 @@ async def _apply_classification_result(
     RequestDepartmentAssignmentHistory's CHECK constraint allows: it only
     forbids naming *both* a staff member and an administrator, not naming
     neither, which is exactly "the system did this, not a person".
+
+    Returns the department_id actually applied (None if the category has
+    none configured), so classify_request_task can enqueue the citizen's
+    department-assigned notification after this transaction commits, the
+    same event a manual PATCH /request/{id} reassignment already sends
+    (see RequestController.update_request) -- this auto-assignment path
+    used to leave the citizen with no notification of it at all.
 
     `commit=False` lets classify_request_task fold this into the same
     transaction as the attempt rows it just recorded, so a failure here
@@ -212,6 +219,29 @@ async def _apply_classification_result(
                 request_id=request_id, department_id=values["department_id"]
             )
         )
+    if commit:
+        await db.commit()
+    return values.get("department_id")
+
+
+async def _apply_suspicious_result(
+    request_id: str, db: AsyncSession, *, commit: bool = True
+) -> None:
+    """Set Request.is_suspicious = True. Unlike _apply_spam_result, this
+    never replaces the category/department/priority steps -- is_suspicious
+    never short-circuits HybridClassificationService.classify() (see its
+    module docstring), so classify_request_task calls this *alongside* the
+    ordinary category-found branch, not instead of it.
+
+    `commit=False` for the same reason as the other _apply_*_result
+    functions: so classify_request_task can fold this into the same
+    transaction as the attempt rows and whatever else it applies.
+    """
+    await db.execute(
+        update(Request)
+        .where(Request.id == request_id, Request.deleted_at.is_(None))
+        .values(is_suspicious=True)
+    )
     if commit:
         await db.commit()
 
@@ -284,6 +314,22 @@ async def classify_request_task(
     found category has no default_priority configured (see the commit that
     added that column: a category with none is not an error, just
     unconfigured, and this step simply has nothing to compute from).
+
+    is_suspicious (issue #20 PR 6) is orthogonal to all of the above: unlike
+    is_spam it never short-circuits, so it is applied (_apply_suspicious_result)
+    alongside whatever the category chain does -- a found category, an
+    abstain, priority scoring, all still run exactly as they would if the
+    request had not been flagged. Never applied for a spam verdict (see
+    ClassificationResult's own docstring: is_suspicious is always False
+    there).
+
+    An automatic department assignment (found category has a
+    default_department_id) enqueues notify_request_department_assigned_task
+    the same way a manual PATCH /request/{id} reassignment already does
+    (RequestController.update_request) -- only after this task's own
+    transaction commits, fire-and-forget (logged, not raised, on a queueing
+    failure), so the citizen is told about a routing decision no matter
+    which path made it.
 
     Idempotent, checked *before* any classifier runs: a request already
     classified (a RequestClassificationHistoryCRUD row from SPAM_TFIDF,
@@ -363,6 +409,7 @@ async def classify_request_task(
                     score_priority, description, category.default_priority
                 )
 
+        assigned_department_id: Optional[str] = None
         async with db.begin_nested():
             for attempt in classification.attempts:
                 await RequestClassificationHistoryCRUD.record(
@@ -378,24 +425,48 @@ async def classify_request_task(
 
             if classification.is_spam:
                 await _apply_spam_result(request_id, db, commit=False)
-            elif classification.final_category_id is not None:
-                await _apply_classification_result(
-                    request_id, classification.final_category_id, db, commit=False
-                )
-                if priority_result is not None:
-                    await RequestPriorityHistoryCRUD.record(
-                        request_id=request_id,
-                        base_priority=priority_result.base_priority,
-                        final_priority=priority_result.final_priority,
-                        db=db,
-                        predicted_urgency=priority_result.predicted_urgency,
-                        confidence=priority_result.confidence,
-                        commit=False,
+            else:
+                if classification.is_suspicious:
+                    await _apply_suspicious_result(request_id, db, commit=False)
+                if classification.final_category_id is not None:
+                    assigned_department_id = await _apply_classification_result(
+                        request_id, classification.final_category_id, db, commit=False
                     )
-                    await _apply_priority_result(
-                        request_id, priority_result, db, commit=False
-                    )
+                    if priority_result is not None:
+                        await RequestPriorityHistoryCRUD.record(
+                            request_id=request_id,
+                            base_priority=priority_result.base_priority,
+                            final_priority=priority_result.final_priority,
+                            db=db,
+                            predicted_urgency=priority_result.predicted_urgency,
+                            confidence=priority_result.confidence,
+                            commit=False,
+                        )
+                        await _apply_priority_result(
+                            request_id, priority_result, db, commit=False
+                        )
         await db.commit()
+
+        if assigned_department_id is not None:
+            # Same event a manual PATCH /request/{id} reassignment already
+            # sends (RequestController.update_request) -- enqueued only
+            # after the transaction above commits, mirroring how the
+            # controller only enqueues notify_request_created_task once
+            # create_request's own row is committed. Fire-and-forget, same
+            # try/except-and-log pattern as every other enqueue site: a
+            # queueing failure must not undo (or fail) a classification
+            # that already succeeded and committed.
+            try:
+                await notify_request_department_assigned_task.kiq(
+                    request_id, assigned_department_id
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to enqueue notify_request_department_assigned_task "
+                    "for request %s: %s",
+                    request_id,
+                    exc,
+                )
     except Exception as exc:
         logger.error("Classification failed for request %s: %s", request_id, exc)
         await RequestClassificationHistoryCRUD.record(
