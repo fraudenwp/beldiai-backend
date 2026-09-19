@@ -22,6 +22,7 @@ class RequestClassificationHistoryBase(SQLModel):
     overridden_by_staff_id: Optional[str] = None
     overridden_by_administrator_id: Optional[str] = None
     overridden_is_spam: Optional[bool] = None
+    overridden_is_suspicious: Optional[bool] = None
     error_message: Optional[str] = None
 
 
@@ -68,6 +69,16 @@ class RequestClassificationHistory(
     still writes one insert per corrected field, matching how
     department_id and request_category_id are already two separate
     inserts), but the schema does not rule it out.
+
+    `overridden_is_suspicious` is the same idea again, for
+    Request.is_suspicious (issue #20 PR 6): a third possible content column
+    on the same OPERATOR row shape, not a fourth classifier_name. Unlike
+    overridden_is_spam, the *pipeline's own* is_suspicious verdict needs no
+    column here at all -- it is fully derivable from the SPAM_TFIDF
+    attempt's own confidence (P(spam) falling in [0.4, 0.8), see
+    src/services/hybrid_classification.py's module docstring), so this
+    column only ever appears on an OPERATOR row, recording a human's
+    correction, never a model's.
     """
 
     # The literal here is 'OPERATOR', ClassifierName.OPERATOR's member
@@ -131,6 +142,7 @@ class RequestClassificationHistory(
     # No index, same as Request.is_spam/is_suspicious/is_anonymous: this is
     # only ever read alongside a request_id filter, which already has one.
     overridden_is_spam: Optional[bool] = Field(default=None, nullable=True)
+    overridden_is_suspicious: Optional[bool] = Field(default=None, nullable=True)
     error_message: Optional[str] = Field(default=None, max_length=1000, nullable=True)
 
     request: "Request" = Relationship(

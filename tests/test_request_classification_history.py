@@ -370,6 +370,149 @@ async def test_update_request_records_reverting_is_spam_to_false(
 
 
 # ---------------------------------------------------------------------------
+# is_suspicious corrections -- mirrors the is_spam section above (issue #20
+# PR 6). RequestUpdate.is_suspicious has been PATCH-able since the pipeline
+# gained the field, with no audit trail: this closes that gap reusing
+# OPERATOR + a new overridden_is_suspicious column, same reasoning as
+# overridden_is_spam (see the model docstring).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_update_request_records_operator_override_when_is_suspicious_changes(
+    db_session: AsyncSession,
+    request_row: Request,
+    administrator: Administrator,
+):
+    admin = CurrentUser(id=administrator.id, role=Role.ADMINISTRATOR)
+
+    await RequestCRUD.update_request(
+        request_row.id,
+        RequestUpdate(is_suspicious=True),
+        db_session,
+        admin,
+        changed_by_administrator_id=admin.id,
+    )
+
+    result = await db_session.execute(
+        select(RequestClassificationHistory).where(
+            RequestClassificationHistory.request_id == request_row.id
+        )
+    )
+    rows = result.scalars().all()
+    assert len(rows) == 1
+    assert rows[0].classifier_name == ClassifierName.OPERATOR
+    assert rows[0].overridden_is_suspicious is True
+    assert rows[0].predicted_category_id is None
+    assert rows[0].overridden_by_administrator_id == admin.id
+    assert rows[0].overridden_by_staff_id is None
+
+
+@pytest.mark.asyncio
+async def test_update_request_does_not_record_when_is_suspicious_unchanged(
+    db_session: AsyncSession,
+    request_row: Request,
+    administrator: Administrator,
+):
+    admin = CurrentUser(id=administrator.id, role=Role.ADMINISTRATOR)
+    # request_row.is_suspicious is already False by default -- explicitly
+    # setting it to the same value must not log a no-op correction.
+    await RequestCRUD.update_request(
+        request_row.id,
+        RequestUpdate(is_suspicious=False),
+        db_session,
+        admin,
+        changed_by_administrator_id=admin.id,
+    )
+
+    result = await db_session.execute(
+        select(RequestClassificationHistory).where(
+            RequestClassificationHistory.request_id == request_row.id
+        )
+    )
+    assert result.scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_update_request_records_reverting_is_suspicious_to_false(
+    db_session: AsyncSession,
+    request_row: Request,
+    administrator: Administrator,
+):
+    """False is a real, loggable correction (e.g. an operator clearing a
+    pipeline false positive) -- not a null "unset" state to skip.
+    """
+    admin = CurrentUser(id=administrator.id, role=Role.ADMINISTRATOR)
+    request_row.is_suspicious = True
+    db_session.add(request_row)
+    await db_session.flush()
+
+    await RequestCRUD.update_request(
+        request_row.id,
+        RequestUpdate(is_suspicious=False),
+        db_session,
+        admin,
+        changed_by_administrator_id=admin.id,
+    )
+
+    result = await db_session.execute(
+        select(RequestClassificationHistory).where(
+            RequestClassificationHistory.request_id == request_row.id
+        )
+    )
+    rows = result.scalars().all()
+    assert len(rows) == 1
+    assert rows[0].overridden_is_suspicious is False
+
+
+@pytest.mark.asyncio
+async def test_operator_row_with_is_suspicious_and_one_actor_is_accepted_by_db(
+    db_session: AsyncSession, request_row: Request, administrator: Administrator
+):
+    # ck_classification_history_operator_actor only cares about
+    # classifier_name and the two overridden_by_* columns, never which
+    # content column an OPERATOR row carries -- confirms overridden_is_suspicious
+    # is unconstrained the same way overridden_is_spam/predicted_category_id are.
+    response = await RequestClassificationHistoryCRUD.record(
+        request_id=request_row.id,
+        classifier_name=ClassifierName.OPERATOR,
+        db=db_session,
+        overridden_is_suspicious=True,
+        overridden_by_administrator_id=administrator.id,
+    )
+    assert response.overridden_is_suspicious is True
+    assert response.predicted_category_id is None
+
+
+@pytest.mark.asyncio
+async def test_operator_row_with_is_suspicious_but_no_actor_is_rejected_by_db(
+    db_session: AsyncSession, request_row: Request
+):
+    with pytest.raises(IntegrityError):
+        await RequestClassificationHistoryCRUD.record(
+            request_id=request_row.id,
+            classifier_name=ClassifierName.OPERATOR,
+            db=db_session,
+            overridden_is_suspicious=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_tfidf_row_with_overridden_is_suspicious_set_is_rejected_by_db(
+    db_session: AsyncSession, request_row: Request, administrator: Administrator
+):
+    with pytest.raises(IntegrityError):
+        await RequestClassificationHistoryCRUD.record(
+            request_id=request_row.id,
+            classifier_name=ClassifierName.TFIDF,
+            db=db_session,
+            confidence=0.5,
+            overridden_is_suspicious=True,
+            overridden_by_administrator_id=administrator.id,
+        )
+
+
+# ---------------------------------------------------------------------------
 # ck_classification_history_operator_actor: DB-level enforcement
 # ---------------------------------------------------------------------------
 

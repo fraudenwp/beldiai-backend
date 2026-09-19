@@ -44,6 +44,7 @@ class RequestClassificationHistoryCRUD:
         overridden_by_staff_id: Optional[str] = None,
         overridden_by_administrator_id: Optional[str] = None,
         overridden_is_spam: Optional[bool] = None,
+        overridden_is_suspicious: Optional[bool] = None,
         error_message: Optional[str] = None,
         commit: bool = True,
     ) -> RequestClassificationHistoryResponse:
@@ -68,6 +69,7 @@ class RequestClassificationHistoryCRUD:
                 overridden_by_staff_id=overridden_by_staff_id,
                 overridden_by_administrator_id=overridden_by_administrator_id,
                 overridden_is_spam=overridden_is_spam,
+                overridden_is_suspicious=overridden_is_suspicious,
                 error_message=error_message,
             )
             .returning(RequestClassificationHistory)

@@ -83,6 +83,14 @@ class RequestController:
                 "Omit to not filter on it at all."
             ),
         ),
+        is_suspicious: Optional[bool] = Query(
+            default=None,
+            description=(
+                "True: only requests flagged suspicious (automatically or "
+                "by an operator correction). False: only requests not "
+                "flagged. Omit to not filter on it at all."
+            ),
+        ),
         current_user: CurrentUser = Depends(get_current_user),
         db: AsyncSession = Depends(get_session),
     ):
@@ -103,6 +111,7 @@ class RequestController:
             resolution_status=resolution_status,
             unclassified=unclassified,
             is_spam=is_spam,
+            is_suspicious=is_suspicious,
         )
 
     @staticmethod

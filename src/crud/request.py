@@ -169,6 +169,7 @@ class RequestCRUD:
         resolution_status: Optional[ResolutionStatus] = None,
         unclassified: Optional[bool] = None,
         is_spam: Optional[bool] = None,
+        is_suspicious: Optional[bool] = None,
     ) -> RequestsResponse:
         """Page through requests, optionally narrowed by any of the filters.
 
@@ -184,11 +185,11 @@ class RequestCRUD:
         before this is ever called, so this only applies the filter it was
         given.
 
-        `is_spam` follows the same `Optional[bool]` shape as the other exact-
-        match filters below (`is_spam=False` is a real, meaningful query --
-        "show me only the requests nobody flagged" -- not "don't filter", so
-        it belongs in `supplied` alongside them rather than getting
-        `unclassified`'s True-only special case).
+        `is_spam`/`is_suspicious` both follow the same `Optional[bool]` shape
+        as the other exact-match filters below (`is_spam=False` is a real,
+        meaningful query -- "show me only the requests nobody flagged" --
+        not "don't filter", so they belong in `supplied` alongside them
+        rather than getting `unclassified`'s True-only special case).
         """
         supplied = {
             Request.department_id: department_id,
@@ -197,6 +198,7 @@ class RequestCRUD:
             Request.review_status: review_status,
             Request.resolution_status: resolution_status,
             Request.is_spam: is_spam,
+            Request.is_suspicious: is_suspicious,
         }
         conditions = [Request.deleted_at.is_(None)]
         conditions += await RequestCRUD._visibility_conditions(current_user, db)
@@ -238,15 +240,16 @@ class RequestCRUD:
         that scope is folded into the WHERE clause so an out-of-scope id
         behaves exactly like a missing one.
 
-        request_category_id and is_spam are both plain columns on `payload`
-        as far as the UPDATE itself is concerned, but each also gets its own
-        RequestClassificationHistory(classifier_name=OPERATOR) row below when
-        it actually changes -- a human correcting either is a classification
-        event, not just a field edit, and worth its own audit trail entry
-        the same way a department reassignment gets one. Before this,
-        is_spam had no such row at all: it has been PATCH-able since
-        RequestUpdate gained the field, silently, with no way to tell a
-        pipeline verdict apart from a later human correction.
+        request_category_id, is_spam and is_suspicious are all plain columns
+        on `payload` as far as the UPDATE itself is concerned, but each also
+        gets its own RequestClassificationHistory(classifier_name=OPERATOR)
+        row below when it actually changes -- a human correcting any of
+        them is a classification event, not just a field edit, and worth
+        its own audit trail entry the same way a department reassignment
+        gets one. Before this, is_spam/is_suspicious had no such row at
+        all: both have been PATCH-able since RequestUpdate gained the
+        field, silently, with no way to tell a pipeline verdict apart from
+        a later human correction.
 
         final_priority is not itself a Request column (Request only has
         priority_score), so unlike request_category_id/is_spam it cannot
@@ -353,6 +356,26 @@ class RequestCRUD:
                     request_id=request_id,
                     classifier_name=ClassifierName.OPERATOR,
                     overridden_is_spam=payload["is_spam"],
+                    overridden_by_staff_id=changed_by_staff_id,
+                    overridden_by_administrator_id=changed_by_administrator_id,
+                )
+            )
+
+        if (
+            "is_suspicious" in payload
+            and payload["is_suspicious"] != previous.is_suspicious
+        ):
+            # Same reasoning as is_spam just above -- is_suspicious has been
+            # PATCH-able (RequestUpdate.is_suspicious) since the pipeline
+            # gained the field (issue #20 PR 6), with no audit trail at all
+            # until now. Same "no is-not-None guard" reasoning too: a plain
+            # bool, so its presence in `payload` already means a real
+            # True/False value, never a null "clear" state to skip.
+            await db.execute(
+                insert(RequestClassificationHistory).values(
+                    request_id=request_id,
+                    classifier_name=ClassifierName.OPERATOR,
+                    overridden_is_suspicious=payload["is_suspicious"],
                     overridden_by_staff_id=changed_by_staff_id,
                     overridden_by_administrator_id=changed_by_administrator_id,
                 )
