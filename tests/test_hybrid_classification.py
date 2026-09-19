@@ -72,13 +72,26 @@ def _install_fake_tfidf(monkeypatch, category: Optional[str], confidence: float)
     return fake
 
 
-def _install_fake_spam(monkeypatch, label: Optional[str], confidence: float):
-    """label is TfidfClassifier's raw prediction: "1" for a confident spam
-    verdict, "0" for a confident not-spam verdict, None for abstain -- the
-    latter two are meant to be indistinguishable to classify() (see the
-    module docstring), so tests exercise both explicitly.
+class _FakeSpamClassifier:
+    """Stands in for _get_spam_classifier()'s return value. classify() now
+    reads P(spam) directly via probability_for_label (see the module
+    docstring on _predict_spam for why predict_with_confidence -- which only
+    ever reports whichever class wins the argmax -- cannot answer that),
+    so the fake's one number *is* P(spam), not a (label, confidence) pair
+    that has to be interpreted through an argmax.
     """
-    fake = _FakeTfidfClassifier(label, confidence)
+
+    def __init__(self, spam_probability: float) -> None:
+        self._spam_probability = spam_probability
+        self.calls: List[str] = []
+
+    def probability_for_label(self, text: str, label: str) -> float:
+        self.calls.append(text)
+        return self._spam_probability
+
+
+def _install_fake_spam(monkeypatch, spam_probability: float) -> _FakeSpamClassifier:
+    fake = _FakeSpamClassifier(spam_probability)
     monkeypatch.setattr(hybrid_classification, "_get_spam_classifier", lambda: fake)
     return fake
 
@@ -87,12 +100,13 @@ def _install_fake_spam(monkeypatch, label: Optional[str], confidence: float):
 def _default_fake_spam_classifier(monkeypatch):
     """Every test below this point exercises TFIDF/LLM's own logic, not
     spam detection -- default every one of them to a confident not-spam
-    verdict so classify()'s spam step never short-circuits (or triggers a
-    real, unmocked _get_spam_classifier() fit) unexpectedly. Tests that
-    care about spam behavior itself call _install_fake_spam again, which
-    simply overrides this.
+    verdict (P(spam) well below even the suspicious band's 0.4 floor) so
+    classify()'s spam step never short-circuits or flags is_suspicious (or
+    triggers a real, unmocked _get_spam_classifier() fit) unexpectedly.
+    Tests that care about spam/suspicious behavior itself call
+    _install_fake_spam again, which simply overrides this.
     """
-    _install_fake_spam(monkeypatch, "0", 0.05)
+    _install_fake_spam(monkeypatch, 0.05)
 
 
 def _install_fake_llm(
@@ -244,7 +258,7 @@ async def test_llm_low_confidence_attempt_still_records_category_and_confidence(
 async def test_confident_spam_short_circuits_category_and_llm_steps(
     db_session: AsyncSession, monkeypatch
 ):
-    _install_fake_spam(monkeypatch, "1", 0.9)
+    _install_fake_spam(monkeypatch, 0.9)
     monkeypatch.setattr(
         hybrid_classification, "_get_tfidf_classifier", _fail_if_constructed
     )
@@ -253,6 +267,7 @@ async def test_confident_spam_short_circuits_category_and_llm_steps(
     result = await _classify("bedava iphone kazandin", db_session)
 
     assert result.is_spam is True
+    assert result.is_suspicious is False
     assert result.final_classifier_name is None
     assert result.final_category_id is None
     assert len(result.attempts) == 1
@@ -265,15 +280,16 @@ async def test_confident_spam_short_circuits_category_and_llm_steps(
 async def test_spam_abstain_falls_through_to_category_step(
     db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
 ):
-    # Low confidence (abstain), not a confident "0" -- must be treated
-    # exactly like a confident not-spam verdict, not as a third outcome.
-    _install_fake_spam(monkeypatch, None, 0.3)
+    # Below even the suspicious band's floor -- must be treated exactly
+    # like a confident not-spam verdict, not as a third outcome.
+    _install_fake_spam(monkeypatch, 0.3)
     _install_fake_tfidf(monkeypatch, "Altyapı", 0.8)
     monkeypatch.setattr(hybrid_classification, "LLMClassifier", _fail_if_constructed)
 
     result = await _classify("Yol çukuru var.", db_session)
 
     assert result.is_spam is False
+    assert result.is_suspicious is False
     assert result.final_category_id == altyapi_category.id
     spam_attempt, tfidf_attempt = result.attempts
     assert spam_attempt.classifier_name == ClassifierName.SPAM_TFIDF
@@ -286,15 +302,100 @@ async def test_spam_abstain_falls_through_to_category_step(
 async def test_confident_not_spam_falls_through_to_category_step(
     db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
 ):
-    _install_fake_spam(monkeypatch, "0", 0.95)
+    _install_fake_spam(monkeypatch, 0.05)
     _install_fake_tfidf(monkeypatch, "Altyapı", 0.8)
     monkeypatch.setattr(hybrid_classification, "LLMClassifier", _fail_if_constructed)
 
     result = await _classify("Yol çukuru var.", db_session)
 
     assert result.is_spam is False
+    assert result.is_suspicious is False
     assert result.final_category_id == altyapi_category.id
     assert len(result.attempts) == 2
+
+
+# ---------------------------------------------------------------------------
+# is_suspicious: P(spam) in [_SUSPICIOUS_CONFIDENCE_THRESHOLD,
+# _SPAM_CONFIDENCE_THRESHOLD) -- see the module docstring and
+# scripts/measure_suspicious_band.py for why that specific band. Unlike
+# is_spam, it never short-circuits: the category chain still runs and the
+# request is still routed normally, just flagged for an operator.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_suspicious_band_flags_result_but_still_finds_a_category(
+    db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
+):
+    _install_fake_spam(monkeypatch, 0.5)
+    _install_fake_tfidf(monkeypatch, "Altyapı", 0.8)
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", _fail_if_constructed)
+
+    result = await _classify("Yarı yarıya şüpheli bir metin.", db_session)
+
+    assert result.is_spam is False
+    assert result.is_suspicious is True
+    assert result.final_classifier_name == ClassifierName.TFIDF
+    assert result.final_category_id == altyapi_category.id
+
+
+@pytest.mark.asyncio
+async def test_suspicious_band_flags_result_even_when_no_category_found(
+    db_session: AsyncSession, monkeypatch
+):
+    _install_fake_spam(monkeypatch, 0.45)
+    _install_fake_tfidf(monkeypatch, None, 0.2)
+    _install_fake_llm(monkeypatch, _ACCEPT_NONE)
+
+    result = await _classify("Belirsiz ve şüpheli bir metin.", db_session)
+
+    assert result.is_spam is False
+    assert result.is_suspicious is True
+    assert result.final_category_id is None
+
+
+@pytest.mark.asyncio
+async def test_suspicious_lower_bound_is_inclusive(
+    db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
+):
+    _install_fake_spam(monkeypatch, 0.4)
+    _install_fake_tfidf(monkeypatch, "Altyapı", 0.8)
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", _fail_if_constructed)
+
+    result = await _classify("Sınır değerde bir metin.", db_session)
+
+    assert result.is_suspicious is True
+
+
+@pytest.mark.asyncio
+async def test_just_below_suspicious_lower_bound_is_not_flagged(
+    db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
+):
+    _install_fake_spam(monkeypatch, 0.39)
+    _install_fake_tfidf(monkeypatch, "Altyapı", 0.8)
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", _fail_if_constructed)
+
+    result = await _classify("Sınırın hemen altında bir metin.", db_session)
+
+    assert result.is_suspicious is False
+
+
+@pytest.mark.asyncio
+async def test_spam_threshold_upper_bound_is_spam_not_suspicious(
+    db_session: AsyncSession, monkeypatch
+):
+    # Exactly at the spam cutoff -- must resolve as is_spam, not fall into
+    # the suspicious band that sits just below it.
+    _install_fake_spam(monkeypatch, 0.8)
+    monkeypatch.setattr(
+        hybrid_classification, "_get_tfidf_classifier", _fail_if_constructed
+    )
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", _fail_if_constructed)
+
+    result = await _classify("Sınırda spam.", db_session)
+
+    assert result.is_spam is True
+    assert result.is_suspicious is False
 
 
 def test_get_spam_classifier_is_an_independent_singleton_from_the_category_classifier(

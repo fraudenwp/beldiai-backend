@@ -26,6 +26,22 @@ ClassifierName.SPAM_TFIDF, category_id=None always -- spam attempts never
 resolve a category), whether or not it actually found spam, for the same
 audit-trail reason TFIDF/LLM attempts are recorded on abstain.
 
+A spam probability that falls short of _SPAM_CONFIDENCE_THRESHOLD but still
+clears _SUSPICIOUS_CONFIDENCE_THRESHOLD sets is_suspicious=True instead of
+short-circuiting: scripts/measure_suspicious_band.py (issue #20 PR 6) swept
+the [0.4, 0.8) band on data/labeled_requests.csv and found it the best-
+calibrated "genuinely ambiguous" range -- most seeds' rows in that band were
+a real mix of true spam and true not-spam, unlike [0.5, 0.8) (mostly pure
+spam) or [0.6, 0.8) (mostly empty). Unlike is_spam, is_suspicious never
+short-circuits: the request still runs the ordinary category chain and gets
+routed normally, it is just flagged for an operator's attention alongside
+whatever category/department/priority it ends up with. No extra
+ClassificationAttempt or RequestClassificationHistory column is needed to
+record *why* a request was flagged suspicious -- it is fully derivable from
+the SPAM_TFIDF attempt's own `confidence` (already the raw P(spam), see
+_predict_spam) falling in that band, the same fact is_spam's own row
+already lets a reader derive for the >= 0.8 case.
+
 classify() records every step it tried (ClassificationResult.attempts),
 not just the one that won, because RequestClassificationHistory is an
 audit trail of attempts -- see classify_request_task in
@@ -113,6 +129,14 @@ logger = logging.getLogger(__name__)
 # silently dropped) is far costlier here than a spam false negative (some
 # spam reaching a human operator instead).
 _SPAM_CONFIDENCE_THRESHOLD = 0.8
+
+# Lower edge of the is_suspicious band, chosen in
+# scripts/measure_suspicious_band.py (issue #20 PR 6): P(spam) in
+# [_SUSPICIOUS_CONFIDENCE_THRESHOLD, _SPAM_CONFIDENCE_THRESHOLD) is flagged
+# suspicious rather than spam -- see the module docstring for why that
+# range, not [0.5, 0.8) or [0.6, 0.8), is the one that actually holds a mix
+# of true spam and true not-spam rather than being pure one way or empty.
+_SUSPICIOUS_CONFIDENCE_THRESHOLD = 0.4
 
 # is_spam's CSV convention (see data/labeled_requests.csv / stratified_split)
 # and therefore also TfidfClassifier's label for the spam class, since the
@@ -203,8 +227,15 @@ def _predict_tfidf(text: str) -> Tuple[Optional[str], float]:
     return _get_tfidf_classifier().predict_with_confidence(text)
 
 
-def _predict_spam(text: str) -> Tuple[Optional[str], float]:
-    return _get_spam_classifier().predict_with_confidence(text)
+def _predict_spam(text: str) -> float:
+    """Raw P(spam) for `text` -- not predict_with_confidence, which reports
+    whichever class wins the argmax (P(not spam) when "not spam" does):
+    classify() needs the spam class's own probability regardless of which
+    class that is, both to decide is_spam (>= _SPAM_CONFIDENCE_THRESHOLD)
+    and is_suspicious ([_SUSPICIOUS_CONFIDENCE_THRESHOLD,
+    _SPAM_CONFIDENCE_THRESHOLD)) -- see the module docstring.
+    """
+    return _get_spam_classifier().probability_for_label(text, _SPAM_LABEL)
 
 
 def _resolve_category_id(
@@ -252,12 +283,20 @@ class ClassificationResult:
     not "nobody found a category" but "no category step ever ran". Callers
     (classify_request_task) must check `is_spam` before treating a None
     `final_category_id` as an operator-review case.
+
+    `is_suspicious=True` is not mutually exclusive with anything else here:
+    unlike is_spam it never short-circuits, so it can be True alongside a
+    found final_category_id, alongside final_category_id=None (every
+    category step abstained), or never at all -- see the module docstring
+    for the band it is drawn from. Always False when is_spam is True: a
+    request already confidently spam has no need for a second, weaker flag.
     """
 
     attempts: List[ClassificationAttempt] = field(default_factory=list)
     final_classifier_name: Optional[ClassifierName] = None
     final_category_id: Optional[str] = None
     is_spam: bool = False
+    is_suspicious: bool = False
 
 
 class HybridClassificationService:
@@ -281,7 +320,7 @@ class HybridClassificationService:
     ) -> ClassificationResult:
         attempts: List[ClassificationAttempt] = []
 
-        spam_label, spam_confidence = await asyncio.to_thread(_predict_spam, text)
+        spam_confidence = await asyncio.to_thread(_predict_spam, text)
         attempts.append(
             ClassificationAttempt(
                 classifier_name=ClassifierName.SPAM_TFIDF,
@@ -289,8 +328,9 @@ class HybridClassificationService:
                 confidence=spam_confidence,
             )
         )
-        if spam_label == _SPAM_LABEL:
+        if spam_confidence >= _SPAM_CONFIDENCE_THRESHOLD:
             return ClassificationResult(attempts=attempts, is_spam=True)
+        is_suspicious = spam_confidence >= _SUSPICIOUS_CONFIDENCE_THRESHOLD
 
         tfidf_category, tfidf_confidence = await asyncio.to_thread(_predict_tfidf, text)
         tfidf_category_id = _resolve_category_id(tfidf_category, category_ids)
@@ -306,6 +346,7 @@ class HybridClassificationService:
                 attempts=attempts,
                 final_classifier_name=ClassifierName.TFIDF,
                 final_category_id=tfidf_category_id,
+                is_suspicious=is_suspicious,
             )
 
         if not category_ids:
@@ -313,7 +354,7 @@ class HybridClassificationService:
                 "No RequestCategory rows exist; skipping the LLM step "
                 "(has scripts/seed_categories_and_departments.py been run?)"
             )
-            return ClassificationResult(attempts=attempts)
+            return ClassificationResult(attempts=attempts, is_suspicious=is_suspicious)
 
         llm_classifier = LLMClassifier(categories=sorted(category_ids))
         llm_detail = await asyncio.to_thread(llm_classifier.classify, text)
@@ -337,6 +378,7 @@ class HybridClassificationService:
                 attempts=attempts,
                 final_classifier_name=ClassifierName.LLM,
                 final_category_id=llm_category_id,
+                is_suspicious=is_suspicious,
             )
 
-        return ClassificationResult(attempts=attempts)
+        return ClassificationResult(attempts=attempts, is_suspicious=is_suspicious)
