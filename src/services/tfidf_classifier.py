@@ -157,6 +157,34 @@ class TfidfClassifier:
             results.append((category, confidence))
         return results
 
+    def probability_for_label(self, text: str, label: str) -> float:
+        """Raw P(label) for one text. See probabilities_for_label_all."""
+        return self.probabilities_for_label_all([text], label)[0]
+
+    def probabilities_for_label_all(self, texts: List[str], label: str) -> List[float]:
+        """Raw P(label) for each text, regardless of whether `label` is the
+        argmax class or clears confidence_threshold -- unlike
+        predict_with_confidence_all, which only ever reports the *top*
+        class's probability (P(not spam) when "not spam" happens to win the
+        argmax, for instance). A caller that needs one specific class's
+        likelihood even when it is not winning -- e.g. hybrid
+        classification's spam/suspicious bands, both cut on the spam
+        class's own probability regardless of which class the argmax
+        picks -- cannot get that from predict_with_confidence_all at all.
+        """
+        if not self._fitted:
+            raise RuntimeError("TfidfClassifier.fit must be called before predicting")
+        if not texts:
+            return []
+
+        features = self._vectorizer.transform(texts)
+        probabilities = self._model.predict_proba(features)
+        classes = list(self._model.classes_)
+        if label not in classes:
+            raise ValueError(f"Unknown label {label!r}; fitted classes are {classes}")
+        label_index = classes.index(label)
+        return [float(row[label_index]) for row in probabilities]
+
 
 def select_c(
     texts: List[str],
