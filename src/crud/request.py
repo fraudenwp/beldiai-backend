@@ -28,12 +28,16 @@ from src.models.categories.sqlmodels.request_classification_history import (
 from src.models.categories.sqlmodels.request_department_assignment_history import (
     RequestDepartmentAssignmentHistory,
 )
+from src.models.categories.sqlmodels.request_priority_history import (
+    RequestPriorityHistory,
+)
 from src.models.categories.sqlmodels.request_resolution_status_history import (
     RequestResolutionStatusHistory,
 )
 from src.models.categories.sqlmodels.request_review_status_history import (
     RequestReviewStatusHistory,
 )
+from src.services.priority_scoring import _PRIORITY_SCALE
 from src.utils.current_user import CurrentUser
 from src.utils.tracking_code import generate_tracking_code
 
@@ -164,6 +168,8 @@ class RequestCRUD:
         review_status: Optional[ReviewStatus] = None,
         resolution_status: Optional[ResolutionStatus] = None,
         unclassified: Optional[bool] = None,
+        is_spam: Optional[bool] = None,
+        is_suspicious: Optional[bool] = None,
     ) -> RequestsResponse:
         """Page through requests, optionally narrowed by any of the filters.
 
@@ -178,6 +184,12 @@ class RequestCRUD:
         category and one specific category) are rejected by the controller
         before this is ever called, so this only applies the filter it was
         given.
+
+        `is_spam`/`is_suspicious` both follow the same `Optional[bool]` shape
+        as the other exact-match filters below (`is_spam=False` is a real,
+        meaningful query -- "show me only the requests nobody flagged" --
+        not "don't filter", so they belong in `supplied` alongside them
+        rather than getting `unclassified`'s True-only special case).
         """
         supplied = {
             Request.department_id: department_id,
@@ -185,6 +197,8 @@ class RequestCRUD:
             Request.request_type_id: request_type_id,
             Request.review_status: review_status,
             Request.resolution_status: resolution_status,
+            Request.is_spam: is_spam,
+            Request.is_suspicious: is_suspicious,
         }
         conditions = [Request.deleted_at.is_(None)]
         conditions += await RequestCRUD._visibility_conditions(current_user, db)
@@ -225,8 +239,33 @@ class RequestCRUD:
         Depends). Staff may only touch their own department's requests --
         that scope is folded into the WHERE clause so an out-of-scope id
         behaves exactly like a missing one.
+
+        request_category_id, is_spam and is_suspicious are all plain columns
+        on `payload` as far as the UPDATE itself is concerned, but each also
+        gets its own RequestClassificationHistory(classifier_name=OPERATOR)
+        row below when it actually changes -- a human correcting any of
+        them is a classification event, not just a field edit, and worth
+        its own audit trail entry the same way a department reassignment
+        gets one. Before this, is_spam/is_suspicious had no such row at
+        all: both have been PATCH-able since RequestUpdate gained the
+        field, silently, with no way to tell a pipeline verdict apart from
+        a later human correction.
+
+        final_priority is not itself a Request column (Request only has
+        priority_score), so unlike request_category_id/is_spam it cannot
+        flow through the generic UPDATE unmodified -- it is translated to
+        priority_score (level * _PRIORITY_SCALE, the same conversion
+        PriorityResult.priority_score applies) right here, before that
+        UPDATE runs, so the rest of this method's shape stays the same as
+        the two fields above it. RequestPriorityHistoryCRUD.record is not
+        reused for the audit row below: it always writes a fresh
+        base_priority-driven attempt, which is exactly what an operator
+        correction is not (see RequestPriorityHistory's own docstring).
         """
         payload = data.model_dump(exclude_unset=True)
+        requested_final_priority = payload.pop("final_priority", None)
+        if requested_final_priority is not None:
+            payload["priority_score"] = requested_final_priority * _PRIORITY_SCALE
         changed_by = {
             "changed_by_staff_id": changed_by_staff_id,
             "changed_by_administrator_id": changed_by_administrator_id,
@@ -296,6 +335,78 @@ class RequestCRUD:
                     request_id=request_id,
                     classifier_name=ClassifierName.OPERATOR,
                     predicted_category_id=payload["request_category_id"],
+                    overridden_by_staff_id=changed_by_staff_id,
+                    overridden_by_administrator_id=changed_by_administrator_id,
+                )
+            )
+
+        if "is_spam" in payload and payload["is_spam"] != previous.is_spam:
+            # Same reasoning as request_category_id just above -- a human
+            # correcting Request.is_spam is a classification event, not a
+            # plain field update, and until now this branch simply did not
+            # exist: is_spam has been PATCH-able since RequestUpdate first
+            # gained the field, with no audit trail at all. Unlike
+            # request_category_id there is no "is not None" guard here --
+            # is_spam is a plain bool, so `"is_spam" in payload` (this
+            # endpoint uses exclude_unset=True) already means a real
+            # True/False value was supplied, never a null "clear" state to
+            # skip logging for.
+            await db.execute(
+                insert(RequestClassificationHistory).values(
+                    request_id=request_id,
+                    classifier_name=ClassifierName.OPERATOR,
+                    overridden_is_spam=payload["is_spam"],
+                    overridden_by_staff_id=changed_by_staff_id,
+                    overridden_by_administrator_id=changed_by_administrator_id,
+                )
+            )
+
+        if (
+            "is_suspicious" in payload
+            and payload["is_suspicious"] != previous.is_suspicious
+        ):
+            # Same reasoning as is_spam just above -- is_suspicious has been
+            # PATCH-able (RequestUpdate.is_suspicious) since the pipeline
+            # gained the field (issue #20 PR 6), with no audit trail at all
+            # until now. Same "no is-not-None guard" reasoning too: a plain
+            # bool, so its presence in `payload` already means a real
+            # True/False value, never a null "clear" state to skip.
+            await db.execute(
+                insert(RequestClassificationHistory).values(
+                    request_id=request_id,
+                    classifier_name=ClassifierName.OPERATOR,
+                    overridden_is_suspicious=payload["is_suspicious"],
+                    overridden_by_staff_id=changed_by_staff_id,
+                    overridden_by_administrator_id=changed_by_administrator_id,
+                )
+            )
+
+        if (
+            requested_final_priority is not None
+            and payload["priority_score"] != previous.priority_score
+        ):
+            # Same reasoning as request_category_id/is_spam just above -- a
+            # human correcting the priority level is a scoring event, not
+            # just a field edit. Compared in score-space (priority_score),
+            # not by converting previous.priority_score back to a level:
+            # Request.priority_score defaults to 50.0 for a request the
+            # pipeline never scored (spam, no category found, not yet
+            # processed) -- not a multiple of 20, so round(50.0 / 20) would
+            # silently collide with level 2 (round-half-to-even rounds 2.5
+            # down to 2) and wrongly treat a genuine first-time correction
+            # to level 2 as a no-op. Comparing the exact score values has no
+            # such ambiguity. base_priority/predicted_urgency/confidence are
+            # left unset (None): there is no model baseline this correction
+            # was clipped from, see ck_priority_history_operator_actor and
+            # this row shape's own docstring on RequestPriorityHistory.
+            # final_priority is set (not left null) alongside
+            # overridden_final_priority so a reader never has to know which
+            # kind of row it is just to find out what the priority became.
+            await db.execute(
+                insert(RequestPriorityHistory).values(
+                    request_id=request_id,
+                    final_priority=requested_final_priority,
+                    overridden_final_priority=requested_final_priority,
                     overridden_by_staff_id=changed_by_staff_id,
                     overridden_by_administrator_id=changed_by_administrator_id,
                 )

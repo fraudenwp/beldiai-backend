@@ -106,13 +106,15 @@ def test_two_classifiers_scored_on_the_same_inputs_keep_independent_results():
     rule_based = RuleBasedClassifier()
 
     # Each text is in-vocabulary for exactly one of the two classifiers
-    # (verified directly: tfidf abstains on the pothole complaint, having
-    # never seen municipal vocabulary; rule_based abstains on the fruit
-    # sentence, having no keyword overlap with any category) -- so their
-    # predictions, and therefore their abstention_rate, should differ.
+    # (verified directly: tfidf abstains on the sidewalk complaint, sharing
+    # no token at all with the fruit/car/grass training vocabulary above --
+    # unlike a pothole sentence sharing "çok", which clears the 0.4
+    # confidence threshold instead of abstaining; rule_based abstains on the
+    # fruit sentence, having no keyword overlap with any category) -- so
+    # their predictions, and therefore their abstention_rate, should differ.
     texts = [
         "kırmızı elma çok tatlı",
-        "Sokağımızdaki yol çukuru çok tehlikeli, araçlar zarar görüyor.",
+        "Kaldırım kırığı yüzünden yürüyemiyoruz, tehlikeli bir durum var.",
     ]
     true_categories = ["A", "Altyapı"]
 

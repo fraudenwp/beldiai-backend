@@ -1,7 +1,8 @@
 """Seed the 7 request categories (data/categories.json) and their responsible
 departments (data/departments.json) as real DB rows, and link each category
 to its department via RequestCategory.default_department_id (issue #20
-hybrid classification integration).
+hybrid classification integration) and to a baseline priority via
+RequestCategory.default_priority (issue #20 priority scoring).
 
 Usage (inside the web container):
 
@@ -36,10 +37,20 @@ labeled training dataset (see data/labeled_requests.csv's own commit
 history) -- a real deployment for an actual municipality would seed its own
 real department list instead, likely through the existing Department/
 RequestCategory CRUD endpoints rather than this script.
+
+default_priority is computed, not looked up: data/categories.json carries
+a default_priority (2-5) per *sub_category* ("Yol çukuru": 4, "Kaldırım
+kırığı": 4, ...), but RequestCategory has no sub-category concept at all --
+this script creates exactly one row per top-level category name, nothing
+finer. round(mean(...)) of a category's sub_categories' values is the
+aggregation that makes a single "this category's baseline priority" value
+meaningful at that granularity (see _average_default_priority). A category
+with no sub_categories gets None, not a made-up floor value.
 """
 
 import asyncio
 import json
+import statistics
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -66,8 +77,26 @@ _CATEGORY_TO_DEPARTMENT_NAME: Dict[str, str] = {
 }
 
 
+def _load_categories_json(path: Path = _CATEGORIES_PATH) -> Dict[str, dict]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _load_category_names(path: Path = _CATEGORIES_PATH) -> List[str]:
-    return sorted(json.loads(path.read_text(encoding="utf-8")).keys())
+    return sorted(_load_categories_json(path).keys())
+
+
+def _average_default_priority(category_body: Dict[str, object]) -> Optional[int]:
+    """round(mean(...)) of a category's sub_categories' default_priority
+    values -- see the module docstring for why this aggregation exists at
+    all. None, not 0 or some other floor, when there are no sub_categories
+    to average: an unconfigured baseline is not the same fact as a
+    deliberately low one.
+    """
+    sub_categories = category_body.get("sub_categories", [])
+    priorities = [sub["default_priority"] for sub in sub_categories]
+    if not priorities:
+        return None
+    return round(statistics.mean(priorities))
 
 
 def _load_department_entries(path: Path = _DEPARTMENTS_PATH) -> List[Dict[str, object]]:
@@ -129,7 +158,8 @@ async def seed_categories_and_departments(
 
 
 async def _seed(db: AsyncSession) -> List[str]:
-    category_names = _load_category_names()
+    categories_json = _load_categories_json()
+    category_names = sorted(categories_json.keys())
     department_entries = _load_department_entries()
 
     missing = [
@@ -151,6 +181,13 @@ async def _seed(db: AsyncSession) -> List[str]:
         )
         category = await _get_or_create_category(category_name, db)
         category.default_department_id = department.id
+        # Recomputed on every run, same as default_department_id just
+        # above -- if categories.json's sub_category priorities ever
+        # change, re-running this script should reflect that, not freeze
+        # whatever the first run happened to compute.
+        category.default_priority = _average_default_priority(
+            categories_json[category_name]
+        )
         db.add(category)
 
         summary.append(f"{category_name} -> {department_name}")

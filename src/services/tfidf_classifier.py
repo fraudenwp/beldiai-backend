@@ -33,10 +33,18 @@ fitting with the unvalidated `C=1.0` default while the comparison script's
 own copy had, all along, been selecting `C=30` on the exact same training
 data.
 
-`confidence_threshold` has no equivalent selection function: it stays a
-flat 0.5 default everywhere, and unlike `C` it has never been swept over
-candidates on a validation split by either caller -- see
-_DEFAULT_CONFIDENCE_THRESHOLD below.
+`confidence_threshold` has no equivalent selection function the way `C`
+has `select_c` -- but unlike `C`, it *has* been swept and validated once,
+offline: scripts/select_confidence_thresholds.py measured precision/recall/
+abstention across candidate thresholds on repeated stratified splits of
+data/labeled_requests.csv (issue #20 PR 5) and found 0.4 the better
+trade-off for category classification (0.5's macro-F1 gain over 0.4 never
+cleared one seed-to-seed standard deviation, while 0.5 sent noticeably more
+requests to the paid LLM step for it). That script is not re-run on every
+fit -- it is a one-off measurement, not a per-caller hyperparameter search
+like select_c -- so _DEFAULT_CONFIDENCE_THRESHOLD below is a validated
+constant, to be revisited the same way (not "by eye") if the dataset shifts
+enough to call it into question again.
 """
 
 from typing import List, Optional, Tuple
@@ -48,13 +56,12 @@ from src.services.request_classification import RequestClassificationEvaluator
 from src.utils.stratified_split import stratified_split
 from src.utils.turkish_text import normalize
 
-# Never validated against alternatives -- no sweep, no candidates list, no
-# equivalent of select_c below. A plain conventional midpoint, kept simply
-# because nobody has yet had reason to believe another value would do
-# better; if this predict_with_confidence abstain boundary turns out to
-# matter for accuracy, it deserves the same validation-split treatment `C`
-# gets from select_c, not a change made "by eye".
-_DEFAULT_CONFIDENCE_THRESHOLD = 0.5
+# Validated in scripts/select_confidence_thresholds.py (issue #20 PR 5), not
+# picked by eye: 0.5's macro-F1 edge over 0.4 was smaller than one
+# seed-to-seed standard deviation across repeated stratified splits, while
+# 0.4 abstains (and so falls through to the paid LLM step) noticeably less
+# often. See that script's module docstring for the full comparison.
+_DEFAULT_CONFIDENCE_THRESHOLD = 0.4
 # sklearn's own LogisticRegression default -- deliberately *not* tuned to
 # any dataset here; see the module docstring. Only used as select_c's own
 # fallback confidence_threshold and as TfidfClassifier's constructor
@@ -149,6 +156,34 @@ class TfidfClassifier:
             )
             results.append((category, confidence))
         return results
+
+    def probability_for_label(self, text: str, label: str) -> float:
+        """Raw P(label) for one text. See probabilities_for_label_all."""
+        return self.probabilities_for_label_all([text], label)[0]
+
+    def probabilities_for_label_all(self, texts: List[str], label: str) -> List[float]:
+        """Raw P(label) for each text, regardless of whether `label` is the
+        argmax class or clears confidence_threshold -- unlike
+        predict_with_confidence_all, which only ever reports the *top*
+        class's probability (P(not spam) when "not spam" happens to win the
+        argmax, for instance). A caller that needs one specific class's
+        likelihood even when it is not winning -- e.g. hybrid
+        classification's spam/suspicious bands, both cut on the spam
+        class's own probability regardless of which class the argmax
+        picks -- cannot get that from predict_with_confidence_all at all.
+        """
+        if not self._fitted:
+            raise RuntimeError("TfidfClassifier.fit must be called before predicting")
+        if not texts:
+            return []
+
+        features = self._vectorizer.transform(texts)
+        probabilities = self._model.predict_proba(features)
+        classes = list(self._model.classes_)
+        if label not in classes:
+            raise ValueError(f"Unknown label {label!r}; fitted classes are {classes}")
+        label_index = classes.index(label)
+        return [float(row[label_index]) for row in probabilities]
 
 
 def select_c(
