@@ -44,7 +44,7 @@ C gets selected, confounding the comparison this script exists to make.
 
 This script only measures; it does not decide which threshold goes to
 production. The thresholds picked from a run of this script (spam: 0.8,
-category: 0.4) are recorded in src/services/tfidf_classifier.py's
+category: 0.5) are recorded in src/services/tfidf_classifier.py's
 _DEFAULT_CONFIDENCE_THRESHOLD and src/services/hybrid_classification.py's
 _SPAM_CONFIDENCE_THRESHOLD -- see those modules for the full rationale.
 Urgency's threshold is not recorded anywhere yet: priority scoring has no

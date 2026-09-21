@@ -170,8 +170,7 @@ def test_probabilities_for_label_all_matches_probability_for_label_per_text():
     results = classifier.probabilities_for_label_all(queries, "1")
 
     assert results == [
-        pytest.approx(classifier.probability_for_label(query, "1"))
-        for query in queries
+        pytest.approx(classifier.probability_for_label(query, "1")) for query in queries
     ]
 
 

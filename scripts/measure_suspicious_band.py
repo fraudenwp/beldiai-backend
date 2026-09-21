@@ -79,9 +79,7 @@ def _load_rows(path: Path) -> List[Dict[str, str]]:
         return list(csv.DictReader(csv_file))
 
 
-def _spam_probabilities(
-    classifier: TfidfClassifier, texts: List[str]
-) -> List[float]:
+def _spam_probabilities(classifier: TfidfClassifier, texts: List[str]) -> List[float]:
     """P(spam) for each text -- TfidfClassifier.probabilities_for_label_all,
     not predict_with_confidence_all: the latter only ever reports the *top*
     class's probability, which below the 0.8 cutoff is usually "not spam"
@@ -151,7 +149,9 @@ def _mean_and_std(values: List[float]) -> Tuple[float, float]:
 def print_band_report(
     results: Dict[float, _BandMetrics], lower_bounds: List[float], upper_bound: float
 ) -> None:
-    print(f"\nSuspicious-band sweep ([lower, {upper_bound:.2f}) of raw P(spam), TfidfClassifier)")
+    print(
+        f"\nSuspicious-band sweep ([lower, {upper_bound:.2f}) of raw P(spam), TfidfClassifier)"
+    )
     header = (
         f"{'band':>12} |{'band size':^17}|{'true-spam rate':^17}"
         f"|{'true-not-spam rate':^17}|{'seeds w/ data':^15}"

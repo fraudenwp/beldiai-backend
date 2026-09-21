@@ -320,10 +320,34 @@ async def test_confident_not_spam_falls_through_to_category_step(
 # scripts/measure_suspicious_band.py for why that specific band. Unlike
 # is_spam, it never short-circuits: the category chain still runs and the
 # request is still routed normally, just flagged for an operator.
+#
+# Automatic flagging is switched off (_SUSPICIOUS_DETECTION_ENABLED); the
+# band tests below turn it on to keep the band logic covered.
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def suspicious_detection_on(monkeypatch):
+    monkeypatch.setattr(hybrid_classification, "_SUSPICIOUS_DETECTION_ENABLED", True)
+
+
 @pytest.mark.asyncio
+async def test_suspicious_band_does_not_flag_while_detection_is_off(
+    db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
+):
+    _install_fake_spam(monkeypatch, 0.6)
+    _install_fake_tfidf(monkeypatch, "Altyapı", 0.8)
+    monkeypatch.setattr(hybrid_classification, "LLMClassifier", _fail_if_constructed)
+
+    result = await _classify("Kısa bir şikayet.", db_session)
+
+    assert result.is_spam is False
+    assert result.is_suspicious is False
+    assert result.final_category_id == altyapi_category.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("suspicious_detection_on")
 async def test_suspicious_band_flags_result_but_still_finds_a_category(
     db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
 ):
@@ -340,6 +364,7 @@ async def test_suspicious_band_flags_result_but_still_finds_a_category(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("suspicious_detection_on")
 async def test_suspicious_band_flags_result_even_when_no_category_found(
     db_session: AsyncSession, monkeypatch
 ):
@@ -355,6 +380,7 @@ async def test_suspicious_band_flags_result_even_when_no_category_found(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("suspicious_detection_on")
 async def test_suspicious_lower_bound_is_inclusive(
     db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
 ):
@@ -368,6 +394,7 @@ async def test_suspicious_lower_bound_is_inclusive(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("suspicious_detection_on")
 async def test_just_below_suspicious_lower_bound_is_not_flagged(
     db_session: AsyncSession, altyapi_category: RequestCategory, monkeypatch
 ):
@@ -381,6 +408,7 @@ async def test_just_below_suspicious_lower_bound_is_not_flagged(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("suspicious_detection_on")
 async def test_spam_threshold_upper_bound_is_spam_not_suspicious(
     db_session: AsyncSession, monkeypatch
 ):

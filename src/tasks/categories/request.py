@@ -387,6 +387,7 @@ async def classify_request_task(
 
     description = request.description
     category_ids = await HybridClassificationService.load_category_ids(db)
+    default_priorities = await HybridClassificationService.load_default_priorities(db)
     # End the read transaction before the classifiers run -- see the docstring.
     await db.commit()
 
@@ -398,15 +399,17 @@ async def classify_request_task(
         # Priority scoring's own model call happens here, alongside
         # classify()'s, not inside the SAVEPOINT below -- same reason: no
         # slow or threaded call should hold a transaction open while it
-        # runs (see the docstring). asyncio.to_thread hands the fitted
-        # urgency model's prediction to a worker thread exactly like
-        # HybridClassificationService already does for its own classifiers.
+        # runs (see the docstring). The baseline comes from the map loaded
+        # before the commit above, not a query here: a query would reopen a
+        # transaction and hold it through the urgency model call.
+        # asyncio.to_thread hands the prediction to a worker thread exactly
+        # like HybridClassificationService already does for its classifiers.
         priority_result: Optional[PriorityResult] = None
         if not classification.is_spam and classification.final_category_id is not None:
-            category = await db.get(RequestCategory, classification.final_category_id)
-            if category is not None and category.default_priority is not None:
+            base_priority = default_priorities.get(classification.final_category_id)
+            if base_priority is not None:
                 priority_result = await asyncio.to_thread(
-                    score_priority, description, category.default_priority
+                    score_priority, description, base_priority
                 )
 
         assigned_department_id: Optional[str] = None

@@ -37,10 +37,12 @@ data.
 has `select_c` -- but unlike `C`, it *has* been swept and validated once,
 offline: scripts/select_confidence_thresholds.py measured precision/recall/
 abstention across candidate thresholds on repeated stratified splits of
-data/labeled_requests.csv (issue #20 PR 5) and found 0.4 the better
-trade-off for category classification (0.5's macro-F1 gain over 0.4 never
-cleared one seed-to-seed standard deviation, while 0.5 sent noticeably more
-requests to the paid LLM step for it). That script is not re-run on every
+data/labeled_requests.csv. 0.4 and 0.5 were close on macro-F1, but what
+matters here is how often an accepted prediction is wrong: across 10 seeds
+0.4 wrongly routed 3.1% of the requests it accepted, 0.5 only 1.2%. A
+misrouted request costs more than an LLM call (issue #20), so 0.5 stays --
+the extra ~10% of requests it sends to the LLM is the cheaper mistake.
+That script is not re-run on every
 fit -- it is a one-off measurement, not a per-caller hyperparameter search
 like select_c -- so _DEFAULT_CONFIDENCE_THRESHOLD below is a validated
 constant, to be revisited the same way (not "by eye") if the dataset shifts
@@ -56,12 +58,10 @@ from src.services.request_classification import RequestClassificationEvaluator
 from src.utils.stratified_split import stratified_split
 from src.utils.turkish_text import normalize
 
-# Validated in scripts/select_confidence_thresholds.py (issue #20 PR 5), not
-# picked by eye: 0.5's macro-F1 edge over 0.4 was smaller than one
-# seed-to-seed standard deviation across repeated stratified splits, while
-# 0.4 abstains (and so falls through to the paid LLM step) noticeably less
-# often. See that script's module docstring for the full comparison.
-_DEFAULT_CONFIDENCE_THRESHOLD = 0.4
+# Validated across repeated stratified splits, not picked by eye: 0.4 would
+# send fewer requests to the paid LLM step but wrongly routes about 2.5x as
+# many of the ones it accepts (see the module docstring).
+_DEFAULT_CONFIDENCE_THRESHOLD = 0.5
 # sklearn's own LogisticRegression default -- deliberately *not* tuned to
 # any dataset here; see the module docstring. Only used as select_c's own
 # fallback confidence_threshold and as TfidfClassifier's constructor

@@ -26,13 +26,19 @@ ClassifierName.SPAM_TFIDF, category_id=None always -- spam attempts never
 resolve a category), whether or not it actually found spam, for the same
 audit-trail reason TFIDF/LLM attempts are recorded on abstain.
 
-A spam probability that falls short of _SPAM_CONFIDENCE_THRESHOLD but still
-clears _SUSPICIOUS_CONFIDENCE_THRESHOLD sets is_suspicious=True instead of
-short-circuiting: scripts/measure_suspicious_band.py (issue #20 PR 6) swept
-the [0.4, 0.8) band on data/labeled_requests.csv and found it the best-
-calibrated "genuinely ambiguous" range -- most seeds' rows in that band were
-a real mix of true spam and true not-spam, unlike [0.5, 0.8) (mostly pure
-spam) or [0.6, 0.8) (mostly empty). Unlike is_spam, is_suspicious never
+Automatic is_suspicious flagging is built but switched off
+(_SUSPICIOUS_DETECTION_ENABLED). When on, a spam probability that falls
+short of _SPAM_CONFIDENCE_THRESHOLD but still clears
+_SUSPICIOUS_CONFIDENCE_THRESHOLD sets is_suspicious=True instead of
+short-circuiting; scripts/measure_suspicious_band.py chose the [0.4, 0.8)
+band on data/labeled_requests.csv. It is off because on realistic input
+the band does not separate anything: half of a set of ordinary short
+complaints ("Köpek saldırdı", "Otobüs gelmedi yine") landed in it, most at
+the same probability, so the flag mostly meant "the text is short" and
+would bury operators in false alarms. Operators can still set
+is_suspicious by hand (audited like is_spam), and every SPAM_TFIDF attempt
+records the raw P(spam), so the band can be re-derived from real requests
+before switching this back on. When enabled, is_suspicious never
 short-circuits: the request still runs the ordinary category chain and gets
 routed normally, it is just flagged for an operator's attention alongside
 whatever category/department/priority it ends up with. No extra
@@ -125,7 +131,7 @@ logger = logging.getLogger(__name__)
 # Spam-detection confidence threshold, chosen in
 # scripts/select_confidence_thresholds.py (issue #20 PR 5) on
 # data/labeled_requests.csv's is_spam column: much higher than the category
-# classifier's 0.4 because a spam false positive (a real citizen complaint
+# classifier's 0.5 because a spam false positive (a real citizen complaint
 # silently dropped) is far costlier here than a spam false negative (some
 # spam reaching a human operator instead).
 _SPAM_CONFIDENCE_THRESHOLD = 0.8
@@ -137,6 +143,10 @@ _SPAM_CONFIDENCE_THRESHOLD = 0.8
 # range, not [0.5, 0.8) or [0.6, 0.8), is the one that actually holds a mix
 # of true spam and true not-spam rather than being pure one way or empty.
 _SUSPICIOUS_CONFIDENCE_THRESHOLD = 0.4
+
+# Off until the band is re-derived from real requests -- see the module
+# docstring for why the synthetic-data band flags ordinary complaints.
+_SUSPICIOUS_DETECTION_ENABLED = False
 
 # is_spam's CSV convention (see data/labeled_requests.csv / stratified_split)
 # and therefore also TfidfClassifier's label for the spam class, since the
@@ -315,6 +325,23 @@ class HybridClassificationService:
         return {name: category_id for name, category_id in result.all()}
 
     @staticmethod
+    async def load_default_priorities(db: AsyncSession) -> Dict[str, int]:
+        """id -> default_priority for every live RequestCategory that has one.
+
+        Loaded alongside load_category_ids, before the classifiers run, so
+        priority scoring needs no query afterwards -- a query there would
+        open a transaction and hold its connection through the urgency
+        model's call (a full fit on a worker's first request).
+        """
+        result = await db.execute(
+            select(RequestCategory.id, RequestCategory.default_priority).where(
+                RequestCategory.deleted_at.is_(None),
+                RequestCategory.default_priority.is_not(None),
+            )
+        )
+        return {category_id: priority for category_id, priority in result.all()}
+
+    @staticmethod
     async def classify(
         text: str, category_ids: Mapping[str, str]
     ) -> ClassificationResult:
@@ -330,7 +357,10 @@ class HybridClassificationService:
         )
         if spam_confidence >= _SPAM_CONFIDENCE_THRESHOLD:
             return ClassificationResult(attempts=attempts, is_spam=True)
-        is_suspicious = spam_confidence >= _SUSPICIOUS_CONFIDENCE_THRESHOLD
+        is_suspicious = (
+            _SUSPICIOUS_DETECTION_ENABLED
+            and spam_confidence >= _SUSPICIOUS_CONFIDENCE_THRESHOLD
+        )
 
         tfidf_category, tfidf_confidence = await asyncio.to_thread(_predict_tfidf, text)
         tfidf_category_id = _resolve_category_id(tfidf_category, category_ids)

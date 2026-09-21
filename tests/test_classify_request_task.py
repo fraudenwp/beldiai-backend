@@ -580,6 +580,47 @@ async def test_classifiers_run_without_an_open_db_transaction(
     assert seen["category_ids"] == {category.name: category.id}
 
 
+@pytest.mark.asyncio
+async def test_priority_scoring_runs_without_an_open_db_transaction(
+    db_session: AsyncSession,
+    request_row: Request,
+    category_with_priority: RequestCategory,
+    monkeypatch,
+):
+    # Same rule for the urgency model, whose first call in a worker is a
+    # full fit. Expunged so the task cannot read the category from the
+    # identity map -- a fresh worker session has nothing cached and would
+    # have to query for it, opening a transaction.
+    db_session.expunge(category_with_priority)
+    attempt = ClassificationAttempt(
+        classifier_name=ClassifierName.TFIDF,
+        category_id=category_with_priority.id,
+        confidence=0.9,
+    )
+    mock_classify = AsyncMock(
+        return_value=_result(category_with_priority.id, ClassifierName.TFIDF, [attempt])
+    )
+    monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
+    seen = {}
+
+    def _score_priority(text, base_priority):
+        seen["in_transaction"] = db_session.in_transaction()
+        seen["base_priority"] = base_priority
+        return priority_scoring.PriorityResult(
+            base_priority=base_priority,
+            predicted_urgency=None,
+            confidence=0.3,
+            final_priority=base_priority,
+        )
+
+    monkeypatch.setattr(request_task_module, "score_priority", _score_priority)
+
+    await classify_request_task(request_row.id, db=db_session)
+
+    assert seen["in_transaction"] is False
+    assert seen["base_priority"] == 4
+
+
 # ---------------------------------------------------------------------------
 # Priority scoring: runs only after a category is found, only when that
 # category has a default_priority configured -- see
@@ -627,7 +668,9 @@ async def test_is_suspicious_applied_when_no_category_found(
             classifier_name=ClassifierName.LLM, category_id=None, confidence=0.5
         ),
     ]
-    mock_classify = AsyncMock(return_value=_result(None, None, attempts, is_suspicious=True))
+    mock_classify = AsyncMock(
+        return_value=_result(None, None, attempts, is_suspicious=True)
+    )
     monkeypatch.setattr(HybridClassificationService, "classify", mock_classify)
 
     await classify_request_task(request_row.id, db=db_session)
