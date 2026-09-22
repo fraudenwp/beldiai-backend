@@ -14,6 +14,7 @@ class RequestResponse(ResponseBase):
     request_type_id: Optional[str] = None
     request_category_id: Optional[str] = None
     department_id: Optional[str] = None
+    incident_id: Optional[str] = None
     description: str
     is_anonymous: bool
     neighbourhood: Optional[str] = None

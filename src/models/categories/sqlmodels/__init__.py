@@ -10,6 +10,8 @@ from src.models.categories.sqlmodels.administrator import Administrator
 from src.models.categories.sqlmodels.base import TableBase
 from src.models.categories.sqlmodels.department import Department
 from src.models.categories.sqlmodels.department_staff import DepartmentStaff
+from src.models.categories.sqlmodels.incident import Incident
+from src.models.categories.sqlmodels.incident_link_history import IncidentLinkHistory
 from src.models.categories.sqlmodels.petition import Petition
 from src.models.categories.sqlmodels.request import Request
 from src.models.categories.sqlmodels.request_category import RequestCategory
@@ -37,6 +39,8 @@ __all__ = [
     "Administrator",
     "Department",
     "DepartmentStaff",
+    "Incident",
+    "IncidentLinkHistory",
     "Petition",
     "Request",
     "RequestCategory",
