@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from src.constants.notification_event_type import NotificationEventType
+from src.constants.request_sort_field import RequestSortField
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
 from src.constants.role import Role
@@ -66,6 +67,8 @@ class RequestController:
         request_type_id: Optional[str] = Query(default=None),
         review_status: Optional[ReviewStatus] = Query(default=None),
         resolution_status: Optional[ResolutionStatus] = Query(default=None),
+        sort_by: Optional[RequestSortField] = Query(default=None),
+        sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
         unclassified: Optional[bool] = Query(
             default=None,
             description=(
@@ -109,6 +112,8 @@ class RequestController:
             request_type_id=request_type_id,
             review_status=review_status,
             resolution_status=resolution_status,
+            sort_by=sort_by,
+            sort_order=sort_order,
             unclassified=unclassified,
             is_spam=is_spam,
             is_suspicious=is_suspicious,
