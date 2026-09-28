@@ -9,6 +9,7 @@ from src.models.categories.sqlmodels.base import TableBase
 
 if TYPE_CHECKING:
     from src.models.categories.sqlmodels.department import Department
+    from src.models.categories.sqlmodels.incident import Incident
     from src.models.categories.sqlmodels.petition import Petition
     from src.models.categories.sqlmodels.request_category import RequestCategory
     from src.models.categories.sqlmodels.request_classification_history import (
@@ -95,6 +96,20 @@ class Request(RequestBase, TableBase, table=True):
             index=True,
         ),
     )
+    # Manually set by an operator linking related requests together (issue
+    # #35 PR 1) -- see src/services/incident_linking.py. SET NULL, the
+    # mirror image of Incident.request_category_id/department_id's own
+    # RESTRICT: a request being left without an incident (its own Incident
+    # deleted, or simply never linked) is not an error, unlike an Incident
+    # losing the category/department that is its identity.
+    incident_id: Optional[str] = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey("incident.id", ondelete="SET NULL"),
+            nullable=True,
+            index=True,
+        ),
+    )
 
     description: str = Field(max_length=5000, nullable=False)
     is_anonymous: bool = Field(default=False, nullable=False)
@@ -140,6 +155,10 @@ class Request(RequestBase, TableBase, table=True):
         sa_relationship_kwargs=dict(lazy="selectin"),
     )
     department: Optional["Department"] = Relationship(
+        back_populates="requests",
+        sa_relationship_kwargs=dict(lazy="selectin"),
+    )
+    incident: Optional["Incident"] = Relationship(
         back_populates="requests",
         sa_relationship_kwargs=dict(lazy="selectin"),
     )

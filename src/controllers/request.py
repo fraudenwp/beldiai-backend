@@ -4,6 +4,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
@@ -22,6 +23,7 @@ from src.crud.request_resolution_status_history import (
 )
 from src.crud.request_review_status_history import RequestReviewStatusHistoryCRUD
 from src.database import get_session
+from src.models.categories.basemodels.for_sqlmodels.incident import IncidentResponse
 from src.models.categories.basemodels.for_sqlmodels.request import RequestResponse
 from src.models.categories.basemodels.response.base import MessageResponse
 from src.models.categories.basemodels.response.request import RequestsResponse
@@ -36,6 +38,7 @@ from src.models.categories.basemodels.response.request_notification import (
 )
 from src.models.categories.basemodels.response.task import TaskEnqueuedResponse
 from src.models.categories.sqlmodels.request import RequestCreate, RequestUpdate
+from src.services import incident_linking
 from src.tasks.categories.request import (
     classify_request_task,
     cron_open_request_summary,
@@ -48,6 +51,10 @@ from src.utils.current_user import CurrentUser, get_current_user, require_role
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/request", tags=["request"])
+
+
+class LinkRequestBody(BaseModel):
+    other_request_id: str
 
 
 class RequestController:
@@ -428,3 +435,65 @@ class RequestController:
         return await RequestNotificationCRUD.read_notifications(
             request_id, skip, limit, db
         )
+
+    @staticmethod
+    @router.post(
+        "/{request_id}/link",
+        response_model=IncidentResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def link_request(
+        request_id: str,
+        data: LinkRequestBody,
+        current_user: CurrentUser = Depends(
+            require_role(Role.STAFF, Role.ADMINISTRATOR)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        """Manually group `request_id` and `data.other_request_id` under one
+        Incident (issue #35 PR 1). See src/services/incident_linking.py for
+        the full set of rules this enforces.
+        """
+        changed_by_staff_id = (
+            current_user.id if current_user.role == Role.STAFF else None
+        )
+        changed_by_administrator_id = (
+            current_user.id if current_user.role == Role.ADMINISTRATOR else None
+        )
+        return await incident_linking.link_requests(
+            request_id,
+            data.other_request_id,
+            db,
+            current_user,
+            changed_by_staff_id=changed_by_staff_id,
+            changed_by_administrator_id=changed_by_administrator_id,
+        )
+
+    @staticmethod
+    @router.post(
+        "/{request_id}/unlink",
+        response_model=MessageResponse,
+        status_code=status.HTTP_200_OK,
+    )
+    async def unlink_request(
+        request_id: str,
+        current_user: CurrentUser = Depends(
+            require_role(Role.STAFF, Role.ADMINISTRATOR)
+        ),
+        db: AsyncSession = Depends(get_session),
+    ):
+        """Detach `request_id` from its Incident, if it has one."""
+        changed_by_staff_id = (
+            current_user.id if current_user.role == Role.STAFF else None
+        )
+        changed_by_administrator_id = (
+            current_user.id if current_user.role == Role.ADMINISTRATOR else None
+        )
+        await incident_linking.unlink_request(
+            request_id,
+            db,
+            current_user,
+            changed_by_staff_id=changed_by_staff_id,
+            changed_by_administrator_id=changed_by_administrator_id,
+        )
+        return MessageResponse(message="request-unlinked")
