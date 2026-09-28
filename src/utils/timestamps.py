@@ -17,7 +17,7 @@ from pydantic import AfterValidator
 TURKEY_TIMEZONE = ZoneInfo("Europe/Istanbul")
 
 
-def _as_utc(value: datetime) -> datetime:
+def as_utc(value: datetime) -> datetime:
     """Label a naive stored timestamp as UTC; convert an aware one to UTC."""
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
@@ -26,7 +26,7 @@ def _as_utc(value: datetime) -> datetime:
 
 # A response field of this type serializes as "...Z", so every client parses
 # the same instant no matter which zone it runs in.
-UtcDatetime = Annotated[datetime, AfterValidator(_as_utc)]
+UtcDatetime = Annotated[datetime, AfterValidator(as_utc)]
 
 
 def turkey_today() -> date:

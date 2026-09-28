@@ -15,6 +15,7 @@ from src.models.categories.sqlmodels.sla_policy import (
     SlaPolicyCreate,
     SlaPolicyUpdate,
 )
+from src.services.sla_policy_matching import match_policy
 from src.utils.identifier import uuid7_str
 
 
@@ -144,13 +145,11 @@ class SlaPolicyCRUD:
     ) -> Optional[SlaPolicyResponse]:
         """Find the best-matching active SLA policy for a request.
 
-        Resolution hierarchy (most specific to least specific):
-        1. Both department_id AND request_category_id match.
-        2. request_category_id matches (department-independent category rule).
-        3. department_id matches (category-independent department rule).
-        4. Global fallback policy (both department_id and category_id are NULL).
+        The hierarchy itself lives in src/services/sla_policy_matching.py --
+        this method only loads the active policies to match against, so the
+        SLA endpoints, the report and the cron all resolve a policy the same
+        way instead of each carrying their own copy of the rules.
         """
-        # Fetch all active policies that could match this request
         conditions = [
             SlaPolicy.deleted_at.is_(None),
             SlaPolicy.is_active.is_(True),
@@ -158,33 +157,5 @@ class SlaPolicyCRUD:
         result = await db.execute(select(SlaPolicy).where(*conditions))
         policies: List[SlaPolicy] = list(result.scalars().all())
 
-        # 1. Exact match on both department and category
-        if department_id and request_category_id:
-            for p in policies:
-                if (
-                    p.department_id == department_id
-                    and p.request_category_id == request_category_id
-                ):
-                    return SlaPolicyResponse.model_validate(p)
-
-        # 2. Match on category only
-        if request_category_id:
-            for p in policies:
-                if (
-                    p.request_category_id == request_category_id
-                    and p.department_id is None
-                ):
-                    return SlaPolicyResponse.model_validate(p)
-
-        # 3. Match on department only
-        if department_id:
-            for p in policies:
-                if p.department_id == department_id and p.request_category_id is None:
-                    return SlaPolicyResponse.model_validate(p)
-
-        # 4. Global fallback (both are None)
-        for p in policies:
-            if p.department_id is None and p.request_category_id is None:
-                return SlaPolicyResponse.model_validate(p)
-
-        return None
+        matched = match_policy(department_id, request_category_id, policies)
+        return SlaPolicyResponse.model_validate(matched) if matched else None

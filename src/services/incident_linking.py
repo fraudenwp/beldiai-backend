@@ -32,11 +32,17 @@ from src.utils.current_user import CurrentUser
 
 
 def _ensure_linkable(request: RequestResponse) -> None:
-    """A spam/suspicious or still-uncategorized request cannot anchor or
-    join an Incident -- there is nothing meaningful to group it by yet, and
-    a spam verdict means it should not be routed anywhere at all.
+    """A spam or still-uncategorized request cannot anchor or join an
+    Incident -- there is nothing meaningful to group it by yet, and a spam
+    verdict means it should not be routed anywhere at all.
+
+    is_suspicious deliberately does not block linking: nothing sets it
+    automatically any more (see hybrid_classification's
+    _SUSPICIOUS_DETECTION_ENABLED), so it only ever marks a request an
+    operator flagged for a second look -- and that operator grouping it with
+    its duplicates is exactly the second look.
     """
-    if request.is_spam or request.is_suspicious:
+    if request.is_spam:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "request-not-linkable"
         )
@@ -63,6 +69,12 @@ async def link_requests(
     is only ever discovered through an already-scoped Request, it is safe
     to read it back with IncidentCRUD.read_incident_unscoped afterwards.
     """
+    if request_id == other_request_id:
+        # Without this the "neither side is linked yet" branch below happily
+        # creates an Incident holding one request and writes two identical
+        # LINKED rows for it.
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "same-request")
+
     request = await RequestCRUD.read_request(request_id, db, current_user)
     other_request = await RequestCRUD.read_request(other_request_id, db, current_user)
     if request is None or other_request is None:

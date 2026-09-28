@@ -34,6 +34,7 @@ from src.services.email import EmailService
 from src.services.hybrid_classification import HybridClassificationService
 from src.services.priority_scoring import PriorityResult, score_priority
 from src.services.sla import SlaService
+from src.services.sla_policy_matching import match_policy
 from src.tasks.defaults import RETRYABLE
 from src.tasks.taskiq_setup import broker, broker_schedule
 from src.utils.email_templates import (
@@ -644,44 +645,6 @@ async def notify_sla_alert_task(
         raise
 
 
-def _match_policy_in_memory(
-    department_id: Optional[str],
-    request_category_id: Optional[str],
-    policies: List[SlaPolicy],
-) -> Optional[SlaPolicy]:
-    """Find the best-matching active SLA policy from a preloaded list.
-
-    Hierarchy:
-    1. department_id AND request_category_id
-    2. request_category_id only
-    3. department_id only
-    4. global fallback (both None)
-    """
-    if department_id and request_category_id:
-        for p in policies:
-            if (
-                p.department_id == department_id
-                and p.request_category_id == request_category_id
-            ):
-                return p
-
-    if request_category_id:
-        for p in policies:
-            if p.request_category_id == request_category_id and p.department_id is None:
-                return p
-
-    if department_id:
-        for p in policies:
-            if p.department_id == department_id and p.request_category_id is None:
-                return p
-
-    for p in policies:
-        if p.department_id is None and p.request_category_id is None:
-            return p
-
-    return None
-
-
 @broker_schedule.task(
     schedule=[
         # Every morning at 08:30, after shift start
@@ -746,7 +709,7 @@ async def cron_check_sla_violations(
     alerts_count = 0
 
     for req in requests:
-        matched_policy = _match_policy_in_memory(
+        matched_policy = match_policy(
             req.department_id, req.request_category_id, policies
         )
         sla = SlaService.calculate_sla(req, matched_policy, as_of=as_of)

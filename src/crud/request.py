@@ -173,6 +173,7 @@ class RequestCRUD:
         unclassified: Optional[bool] = None,
         is_spam: Optional[bool] = None,
         is_suspicious: Optional[bool] = None,
+        incident_id: Optional[str] = None,
     ) -> RequestsResponse:
         """Page through requests, optionally narrowed by any of the filters.
 
@@ -202,6 +203,10 @@ class RequestCRUD:
             Request.resolution_status: resolution_status,
             Request.is_spam: is_spam,
             Request.is_suspicious: is_suspicious,
+            # An incident's own request list: the operator screen reads it
+            # through this filter rather than a nested route, so it gets the
+            # same visibility scoping and pagination as every other list.
+            Request.incident_id: incident_id,
         }
         conditions = [Request.deleted_at.is_(None)]
         conditions += await RequestCRUD._visibility_conditions(current_user, db)

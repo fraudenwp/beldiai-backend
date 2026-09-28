@@ -206,12 +206,16 @@ async def test_linking_a_spam_request_is_rejected(
 
 
 @pytest.mark.asyncio
-async def test_linking_a_suspicious_request_is_rejected(
+async def test_linking_a_suspicious_request_is_allowed(
     db_session: AsyncSession,
     department: Department,
     category: RequestCategory,
     administrator: Administrator,
 ):
+    """Unlike is_spam, is_suspicious does not block linking: nothing sets it
+    automatically any more, so it only marks a request an operator wanted a
+    second look at -- and grouping it with its duplicates is that look.
+    """
     suspicious_request = await _make_request(
         db_session, department=department, category=category, is_suspicious=True
     )
@@ -219,9 +223,11 @@ async def test_linking_a_suspicious_request_is_rejected(
         db_session, department=department, category=category
     )
 
-    with pytest.raises(HTTPException) as exc_info:
-        await _link(db_session, suspicious_request.id, other_request.id, administrator)
-    assert exc_info.value.status_code == 422
+    incident = await _link(
+        db_session, suspicious_request.id, other_request.id, administrator
+    )
+
+    assert incident.id is not None
 
 
 @pytest.mark.asyncio

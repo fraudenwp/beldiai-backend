@@ -99,6 +99,13 @@ class RequestController:
                 "Omit to not filter on it at all."
             ),
         ),
+        incident_id: Optional[str] = Query(
+            default=None,
+            description=(
+                "Only requests linked to this incident -- the incident "
+                "detail screen's own request list."
+            ),
+        ),
         is_suspicious: Optional[bool] = Query(
             default=None,
             description=(
@@ -130,6 +137,7 @@ class RequestController:
             unclassified=unclassified,
             is_spam=is_spam,
             is_suspicious=is_suspicious,
+            incident_id=incident_id,
         )
 
     @staticmethod

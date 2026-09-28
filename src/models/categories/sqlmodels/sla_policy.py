@@ -46,7 +46,9 @@ class SlaPolicy(SlaPolicyBase, TableBase, table=True):
     )
     target_hours: int = Field(nullable=False)
     warning_threshold_percentage: int = Field(default=80, nullable=False)
-    is_active: bool = Field(default=True, nullable=False)
+    # Indexed: the migration creates ix_slapolicy_is_active, and every policy
+    # read filters on it (only active policies ever match a request).
+    is_active: bool = Field(default=True, nullable=False, index=True)
 
     department: Optional["Department"] = Relationship(
         sa_relationship_kwargs=dict(lazy="noload"),

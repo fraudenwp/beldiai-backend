@@ -1,22 +1,25 @@
 """add slapolicy table
 
 Revision ID: e1b7f29a0c44
-Revises: 9c50eeb32f35
+Revises: c065190f21ae
 Create Date: 2026-09-17 00:30:00.000000
 
+Written against 9c50eeb32f35 while the SLA branch was open; re-pointed at the
+incident tables' revision on merge so the history stays a single line rather
+than two heads. Nothing in this revision depends on what came before it.
 """
 
 from typing import Sequence, Union
 
 import sqlalchemy as sa
 import sqlmodel
-
 from alembic import op
+
 from migrations.helpers import create_index_concurrently, drop_index_concurrently
 
 # revision identifiers, used by Alembic.
 revision: str = "e1b7f29a0c44"
-down_revision: Union[str, None] = "9c50eeb32f35"
+down_revision: Union[str, None] = "c065190f21ae"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

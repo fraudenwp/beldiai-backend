@@ -28,8 +28,9 @@ from src.models.categories.sqlmodels.request_resolution_status_history import (
     RequestResolutionStatusHistory,
 )
 from src.models.categories.sqlmodels.sla_policy import SlaPolicy
+from src.services.sla_policy_matching import match_policy
 from src.utils.current_user import CurrentUser
-from src.utils.timestamps import _as_utc
+from src.utils.timestamps import as_utc
 
 
 class SlaService:
@@ -57,8 +58,8 @@ class SlaService:
         if request.deleted_at is not None:
             return None
 
-        now_utc = _as_utc(as_of if as_of is not None else datetime.now(timezone.utc))
-        started_at_utc = _as_utc(request.created_at)
+        now_utc = as_utc(as_of if as_of is not None else datetime.now(timezone.utc))
+        started_at_utc = as_utc(request.created_at)
 
         # Check if the request has reached a terminal resolution status
         is_closed = request.resolution_status in (
@@ -69,9 +70,9 @@ class SlaService:
         stopped_at_utc: Optional[datetime] = None
         if is_closed:
             if stopped_at is not None:
-                stopped_at_utc = _as_utc(stopped_at)
+                stopped_at_utc = as_utc(stopped_at)
             elif request.updated_at is not None:
-                stopped_at_utc = _as_utc(request.updated_at)
+                stopped_at_utc = as_utc(request.updated_at)
             else:
                 stopped_at_utc = now_utc
 
@@ -189,12 +190,18 @@ class SlaService:
                     RequestResolutionStatusHistory.deleted_at.is_(None),
                     RequestResolutionStatusHistory.status == request.resolution_status,
                 )
-                .order_by(RequestResolutionStatusHistory.id.desc())
+                # Earliest transition into the current status, not the latest:
+                # a request that was resolved, reopened and resolved again was
+                # answered the first time, and ReportCRUD's own average
+                # resolution time measures it the same way (MIN of the RESOLVED
+                # transitions). Two figures for "how long did this take" that
+                # disagree would be worse than either.
+                .order_by(RequestResolutionStatusHistory.id.asc())
             )
             hist_result = await db.execute(history_stmt)
-            latest_transition = hist_result.scalars().first()
-            if latest_transition:
-                stopped_at = latest_transition.created_at
+            first_transition = hist_result.scalars().first()
+            if first_transition:
+                stopped_at = first_transition.created_at
             else:
                 stopped_at = request.updated_at
 
@@ -204,40 +211,6 @@ class SlaService:
             as_of=as_of,
             stopped_at=stopped_at,
         )
-
-    @staticmethod
-    def _match_policy_in_memory(
-        department_id: Optional[str],
-        request_category_id: Optional[str],
-        policies: List[SlaPolicy],
-    ) -> Optional[SlaPolicy]:
-        """Find best-matching SLA policy from preloaded list using resolution hierarchy."""
-        if department_id and request_category_id:
-            for p in policies:
-                if (
-                    p.department_id == department_id
-                    and p.request_category_id == request_category_id
-                ):
-                    return p
-
-        if request_category_id:
-            for p in policies:
-                if (
-                    p.request_category_id == request_category_id
-                    and p.department_id is None
-                ):
-                    return p
-
-        if department_id:
-            for p in policies:
-                if p.department_id == department_id and p.request_category_id is None:
-                    return p
-
-        for p in policies:
-            if p.department_id is None and p.request_category_id is None:
-                return p
-
-        return None
 
     @staticmethod
     async def get_sla_violations(
@@ -303,7 +276,7 @@ class SlaService:
         # 5. Evaluate SLA status for each request
         matching_items: List[SlaViolationItemResponse] = []
         for req in requests:
-            matched_policy = SlaService._match_policy_in_memory(
+            matched_policy = match_policy(
                 req.department_id, req.request_category_id, policies
             )
             sla = SlaService.calculate_sla(req, matched_policy, as_of=as_of)
@@ -361,7 +334,28 @@ class SlaService:
         *,
         as_of: Optional[datetime] = None,
     ) -> SlaReportSummaryResponse:
-        """Executive summary of SLA compliance across all ongoing requests."""
+        """Executive summary of SLA compliance across ongoing requests.
+
+        Scoped the same way every request read is (see
+        RequestCRUD._visibility_conditions): a staff member gets their own
+        department's figures, an administrator the whole municipality.
+        Without that scope this handed a staff member every other
+        department's compliance rate.
+        """
+        department_filter: Optional[str] = None
+        if current_user.role == Role.STAFF:
+            staff = await db.get(DepartmentStaff, current_user.id)
+            if staff is None or staff.department_id is None:
+                return SlaReportSummaryResponse(
+                    total_evaluated=0,
+                    compliant_count=0,
+                    approaching_count=0,
+                    breached_count=0,
+                    compliance_rate=100.0,
+                    departments=[],
+                )
+            department_filter = staff.department_id
+
         # 1. Preload active policies
         pol_stmt = select(SlaPolicy).where(
             SlaPolicy.deleted_at.is_(None),
@@ -370,10 +364,13 @@ class SlaService:
         policies: List[SlaPolicy] = list((await db.execute(pol_stmt)).scalars().all())
 
         # 2. Preload ongoing requests
-        req_stmt = select(Request).where(
+        req_conditions = [
             Request.deleted_at.is_(None),
             Request.resolution_status == ResolutionStatus.ONGOING,
-        )
+        ]
+        if department_filter is not None:
+            req_conditions.append(Request.department_id == department_filter)
+        req_stmt = select(Request).where(*req_conditions)
         requests: List[Request] = list((await db.execute(req_stmt)).scalars().all())
 
         # 3. Preload departments
@@ -390,7 +387,7 @@ class SlaService:
         breached_total = 0
 
         for req in requests:
-            matched_policy = SlaService._match_policy_in_memory(
+            matched_policy = match_policy(
                 req.department_id, req.request_category_id, policies
             )
             sla = SlaService.calculate_sla(req, matched_policy, as_of=as_of)
