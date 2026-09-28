@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from typing import Optional
+from datetime import datetime
+from typing import Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func, insert, select, update
@@ -14,26 +15,33 @@ from src.constants.notification_channel import NotificationChannel
 from src.constants.notification_event_type import NotificationEventType
 from src.constants.notification_status import NotificationStatus
 from src.constants.resolution_status import ResolutionStatus
+from src.constants.sla_status import SlaStatus
 from src.crud.request_classification_history import RequestClassificationHistoryCRUD
 from src.crud.request_notification import RequestNotificationCRUD
 from src.crud.request_priority_history import RequestPriorityHistoryCRUD
 from src.database import get_task_session
+from src.models.categories.sqlmodels.administrator import Administrator
 from src.models.categories.sqlmodels.department import Department
+from src.models.categories.sqlmodels.department_staff import DepartmentStaff
 from src.models.categories.sqlmodels.request import Request
 from src.models.categories.sqlmodels.request_category import RequestCategory
 from src.models.categories.sqlmodels.request_department_assignment_history import (
     RequestDepartmentAssignmentHistory,
 )
+from src.models.categories.sqlmodels.sla_policy import SlaPolicy
 from src.models.categories.sqlmodels.user import User
 from src.services.email import EmailService
 from src.services.hybrid_classification import HybridClassificationService
 from src.services.priority_scoring import PriorityResult, score_priority
+from src.services.sla import SlaService
 from src.tasks.defaults import RETRYABLE
 from src.tasks.taskiq_setup import broker, broker_schedule
 from src.utils.email_templates import (
     render_department_assigned_email,
     render_request_created_email,
     render_resolution_status_email,
+    render_sla_breach_email,
+    render_sla_warning_email,
 )
 
 logger = logging.getLogger(__name__)
@@ -574,3 +582,308 @@ async def cron_open_request_summary(
     )
     for department_id, count in result.all():
         print(f"[summary] department={department_id or '(atanmamış)'} open={count}")
+
+
+@broker.task(**RETRYABLE)
+async def notify_sla_alert_task(
+    request_id: str,
+    event_type: str,
+    recipient_email: str,
+    subject: str,
+    body: str,
+    idempotency_key: str,
+    db: AsyncSession = TaskiqDepends(get_task_session),
+) -> None:
+    """Deliver an SLA warning or breach alert email with idempotency guarding."""
+    typed_event = NotificationEventType(event_type)
+
+    existing = await RequestNotificationCRUD.get_by_idempotency_key(idempotency_key, db)
+    if existing and existing.status == NotificationStatus.SENT:
+        logger.info(
+            "SLA alert %s already sent to %s; skipping duplicate.",
+            idempotency_key,
+            recipient_email,
+        )
+        return
+
+    notification = await RequestNotificationCRUD.create_or_get_pending(
+        request_id=request_id,
+        event_type=typed_event,
+        channel=NotificationChannel.EMAIL,
+        recipient=recipient_email,
+        subject=subject,
+        body_snippet=body[:1000],
+        idempotency_key=idempotency_key,
+        db=db,
+    )
+
+    try:
+        await EmailService.send_email(
+            to_email=recipient_email,
+            subject=subject,
+            body=body,
+        )
+        await RequestNotificationCRUD.mark_sent(notification.id, db)
+        logger.info(
+            "Delivered %s SLA alert for request %s to %s",
+            event_type,
+            request_id,
+            recipient_email,
+        )
+    except Exception as exc:
+        logger.error(
+            "Failed delivering %s SLA alert for request %s to %s: %s",
+            event_type,
+            request_id,
+            recipient_email,
+            exc,
+        )
+        await RequestNotificationCRUD.mark_failed(
+            notification.id, error_message=str(exc), db=db
+        )
+        raise
+
+
+def _match_policy_in_memory(
+    department_id: Optional[str],
+    request_category_id: Optional[str],
+    policies: List[SlaPolicy],
+) -> Optional[SlaPolicy]:
+    """Find the best-matching active SLA policy from a preloaded list.
+
+    Hierarchy:
+    1. department_id AND request_category_id
+    2. request_category_id only
+    3. department_id only
+    4. global fallback (both None)
+    """
+    if department_id and request_category_id:
+        for p in policies:
+            if (
+                p.department_id == department_id
+                and p.request_category_id == request_category_id
+            ):
+                return p
+
+    if request_category_id:
+        for p in policies:
+            if p.request_category_id == request_category_id and p.department_id is None:
+                return p
+
+    if department_id:
+        for p in policies:
+            if p.department_id == department_id and p.request_category_id is None:
+                return p
+
+    for p in policies:
+        if p.department_id is None and p.request_category_id is None:
+            return p
+
+    return None
+
+
+@broker_schedule.task(
+    schedule=[
+        # Every morning at 08:30, after shift start
+        {"cron": "30 8 * * *"},
+    ],
+    **RETRYABLE,
+)
+async def cron_check_sla_violations(
+    *,
+    dispatch_async: bool = True,
+    as_of: Optional[datetime] = None,
+    db: AsyncSession = TaskiqDepends(get_task_session),
+) -> int:
+    """Scan all open ongoing requests, evaluate their SLA status,
+    and dispatch graduated alerts:
+    - APPROACHING: warn department staff (or admin if unassigned)
+    - BREACHED: alert BOTH department staff AND municipality administrators
+
+    Guarded by unique idempotency keys in RequestNotification.
+    Returns the count of alerts queued/sent.
+    """
+    pol_stmt = select(SlaPolicy).where(
+        SlaPolicy.deleted_at.is_(None),
+        SlaPolicy.is_active.is_(True),
+    )
+    policies: List[SlaPolicy] = list((await db.execute(pol_stmt)).scalars().all())
+    if not policies:
+        logger.info("No active SLA policies configured; skipping SLA cron scan.")
+        return 0
+
+    req_stmt = select(Request).where(
+        Request.deleted_at.is_(None),
+        Request.resolution_status == ResolutionStatus.ONGOING,
+    )
+    requests: List[Request] = list((await db.execute(req_stmt)).scalars().all())
+    if not requests:
+        logger.info("No ongoing requests found for SLA evaluation.")
+        return 0
+
+    dept_stmt = select(Department).where(
+        Department.deleted_at.is_(None),
+        Department.is_active.is_(True),
+    )
+    dept_map: Dict[str, str] = {
+        d.id: d.name for d in (await db.execute(dept_stmt)).scalars().all()
+    }
+
+    staff_stmt = select(DepartmentStaff).where(
+        DepartmentStaff.deleted_at.is_(None),
+        DepartmentStaff.is_active.is_(True),
+    )
+    staff_by_dept: Dict[str, List[DepartmentStaff]] = {}
+    for s in (await db.execute(staff_stmt)).scalars().all():
+        staff_by_dept.setdefault(s.department_id, []).append(s)
+
+    admin_stmt = select(Administrator).where(
+        Administrator.deleted_at.is_(None),
+        Administrator.is_active.is_(True),
+    )
+    admins: List[Administrator] = list((await db.execute(admin_stmt)).scalars().all())
+
+    alerts_count = 0
+
+    for req in requests:
+        matched_policy = _match_policy_in_memory(
+            req.department_id, req.request_category_id, policies
+        )
+        sla = SlaService.calculate_sla(req, matched_policy, as_of=as_of)
+        if sla is None or sla.status in (
+            SlaStatus.NO_POLICY,
+            SlaStatus.COMPLIANT,
+            SlaStatus.RESOLVED_WITHIN_TARGET,
+            SlaStatus.RESOLVED_AFTER_BREACH,
+        ):
+            continue
+
+        dept_name = dept_map.get(req.department_id or "", "Atanmamış / Genel")
+
+        # --- Kademe 1: Yaklaşma Uyarısı (APPROACHING) -> Birim Personeli ---
+        if sla.status == SlaStatus.APPROACHING:
+            staff_list = staff_by_dept.get(req.department_id or "", [])
+            recipients = staff_list if staff_list else admins
+
+            for person in recipients:
+                idempotency_key = f"sla:warning:{req.id}:{person.email}"
+                existing = await RequestNotificationCRUD.get_by_idempotency_key(
+                    idempotency_key, db
+                )
+                if existing and existing.status == NotificationStatus.SENT:
+                    continue
+
+                subject, body = render_sla_warning_email(
+                    tracking_code=req.tracking_code,
+                    department_name=dept_name,
+                    target_hours=sla.target_hours or 0,
+                    municipality_name=BELEDIYE_ADI,
+                    remaining_seconds=sla.remaining_seconds,
+                )
+
+                if dispatch_async:
+                    await notify_sla_alert_task.kiq(
+                        request_id=req.id,
+                        event_type=NotificationEventType.SLA_WARNING.value,
+                        recipient_email=person.email,
+                        subject=subject,
+                        body=body,
+                        idempotency_key=idempotency_key,
+                    )
+                else:
+                    await notify_sla_alert_task(
+                        request_id=req.id,
+                        event_type=NotificationEventType.SLA_WARNING.value,
+                        recipient_email=person.email,
+                        subject=subject,
+                        body=body,
+                        idempotency_key=idempotency_key,
+                        db=db,
+                    )
+                alerts_count += 1
+
+        # --- Kademe 2: Hedef Aşıldı (BREACHED) -> Hem Birim Personeli Hem Yönetici ---
+        elif sla.status == SlaStatus.BREACHED:
+            # 2a. Birim Personeline Bildirim
+            staff_list = staff_by_dept.get(req.department_id or "", [])
+            for staff_member in staff_list:
+                idempotency_key = f"sla:breach:staff:{req.id}:{staff_member.email}"
+                existing = await RequestNotificationCRUD.get_by_idempotency_key(
+                    idempotency_key, db
+                )
+                if existing and existing.status == NotificationStatus.SENT:
+                    continue
+
+                subject, body = render_sla_breach_email(
+                    tracking_code=req.tracking_code,
+                    department_name=dept_name,
+                    target_hours=sla.target_hours or 0,
+                    municipality_name=BELEDIYE_ADI,
+                    breached_by_seconds=sla.breached_by_seconds,
+                    is_admin=False,
+                )
+
+                if dispatch_async:
+                    await notify_sla_alert_task.kiq(
+                        request_id=req.id,
+                        event_type=NotificationEventType.SLA_BREACH_STAFF.value,
+                        recipient_email=staff_member.email,
+                        subject=subject,
+                        body=body,
+                        idempotency_key=idempotency_key,
+                    )
+                else:
+                    await notify_sla_alert_task(
+                        request_id=req.id,
+                        event_type=NotificationEventType.SLA_BREACH_STAFF.value,
+                        recipient_email=staff_member.email,
+                        subject=subject,
+                        body=body,
+                        idempotency_key=idempotency_key,
+                        db=db,
+                    )
+                alerts_count += 1
+
+            # 2b. Yönetici / Amirlere Bildirim
+            for admin_member in admins:
+                idempotency_key = f"sla:breach:admin:{req.id}:{admin_member.email}"
+                existing = await RequestNotificationCRUD.get_by_idempotency_key(
+                    idempotency_key, db
+                )
+                if existing and existing.status == NotificationStatus.SENT:
+                    continue
+
+                subject, body = render_sla_breach_email(
+                    tracking_code=req.tracking_code,
+                    department_name=dept_name,
+                    target_hours=sla.target_hours or 0,
+                    municipality_name=BELEDIYE_ADI,
+                    breached_by_seconds=sla.breached_by_seconds,
+                    is_admin=True,
+                )
+
+                if dispatch_async:
+                    await notify_sla_alert_task.kiq(
+                        request_id=req.id,
+                        event_type=NotificationEventType.SLA_BREACH_ADMIN.value,
+                        recipient_email=admin_member.email,
+                        subject=subject,
+                        body=body,
+                        idempotency_key=idempotency_key,
+                    )
+                else:
+                    await notify_sla_alert_task(
+                        request_id=req.id,
+                        event_type=NotificationEventType.SLA_BREACH_ADMIN.value,
+                        recipient_email=admin_member.email,
+                        subject=subject,
+                        body=body,
+                        idempotency_key=idempotency_key,
+                        db=db,
+                    )
+                alerts_count += 1
+
+    logger.info(
+        "cron_check_sla_violations completed: %d alerts dispatched.", alerts_count
+    )
+    return alerts_count
