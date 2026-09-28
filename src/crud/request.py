@@ -11,6 +11,7 @@ from sqlalchemy.sql import func, insert, select, update
 from starlette import status
 
 from src.constants.classifier_name import ClassifierName
+from src.constants.request_sort_field import RequestSortField
 from src.constants.resolution_status import ResolutionStatus
 from src.constants.review_status import ReviewStatus
 from src.constants.role import Role
@@ -167,6 +168,8 @@ class RequestCRUD:
         request_type_id: Optional[str] = None,
         review_status: Optional[ReviewStatus] = None,
         resolution_status: Optional[ResolutionStatus] = None,
+        sort_by: Optional[RequestSortField] = None,
+        sort_order: str = "desc",
         unclassified: Optional[bool] = None,
         is_spam: Optional[bool] = None,
         is_suspicious: Optional[bool] = None,
@@ -214,12 +217,24 @@ class RequestCRUD:
             )
         ).scalar()
 
-        # UUIDv7 keys sort by creation time, so the primary key index alone
-        # gives a stable, chronological page without touching created_at.
+        # Default: newest first. This used to just be Request.id ascending
+        # (UUIDv7 sorts by creation time, so the primary key index alone
+        # gave a stable, chronological page for free) -- but that read
+        # oldest-first, which is backwards for an operator triaging a
+        # queue. sort_by lets the panel ask for a different column (e.g.
+        # priority_score) while still defaulting to newest first.
+        sort_column = {
+            RequestSortField.CREATED_AT: Request.created_at,
+            RequestSortField.PRIORITY_SCORE: Request.priority_score,
+        }.get(sort_by, Request.created_at)
+        # Ties (e.g. same priority_score) still resolve chronologically via
+        # Request.id, so the page stays stable across requests.
+        order_by = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+
         result = await db.execute(
             select(Request)
             .where(*conditions)
-            .order_by(Request.id)
+            .order_by(order_by, Request.id.desc())
             .offset(skip)
             .limit(limit)
         )
