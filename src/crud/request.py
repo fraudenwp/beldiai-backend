@@ -38,7 +38,7 @@ from src.models.categories.sqlmodels.request_resolution_status_history import (
 from src.models.categories.sqlmodels.request_review_status_history import (
     RequestReviewStatusHistory,
 )
-from src.services.priority_scoring import _PRIORITY_SCALE
+from src.services.priority_scoring import PRIORITY_SCALE
 from src.utils.current_user import CurrentUser
 from src.utils.tracking_code import generate_tracking_code
 
@@ -234,12 +234,16 @@ class RequestCRUD:
         }.get(sort_by, Request.created_at)
         # Ties (e.g. same priority_score) still resolve chronologically via
         # Request.id, so the page stays stable across requests.
-        order_by = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+        ascending = sort_order == "asc"
+        order_by = sort_column.asc() if ascending else sort_column.desc()
+        # Ties resolve in the direction that was asked for, so "oldest first"
+        # does not silently return the newest of two equal rows first.
+        tie_break = Request.id.asc() if ascending else Request.id.desc()
 
         result = await db.execute(
             select(Request)
             .where(*conditions)
-            .order_by(order_by, Request.id.desc())
+            .order_by(order_by, tie_break)
             .offset(skip)
             .limit(limit)
         )
@@ -274,7 +278,7 @@ class RequestCRUD:
         final_priority is not itself a Request column (Request only has
         priority_score), so unlike request_category_id/is_spam it cannot
         flow through the generic UPDATE unmodified -- it is translated to
-        priority_score (level * _PRIORITY_SCALE, the same conversion
+        priority_score (level * PRIORITY_SCALE, the same conversion
         PriorityResult.priority_score applies) right here, before that
         UPDATE runs, so the rest of this method's shape stays the same as
         the two fields above it. RequestPriorityHistoryCRUD.record is not
@@ -285,7 +289,7 @@ class RequestCRUD:
         payload = data.model_dump(exclude_unset=True)
         requested_final_priority = payload.pop("final_priority", None)
         if requested_final_priority is not None:
-            payload["priority_score"] = requested_final_priority * _PRIORITY_SCALE
+            payload["priority_score"] = requested_final_priority * PRIORITY_SCALE
         changed_by = {
             "changed_by_staff_id": changed_by_staff_id,
             "changed_by_administrator_id": changed_by_administrator_id,

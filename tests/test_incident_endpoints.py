@@ -192,17 +192,48 @@ async def test_administrator_sees_incidents_from_every_department(
     category: RequestCategory,
     administrator: Administrator,
 ):
-    r1 = await _make_request(
-        db_session, department=department, category=category, suffix="0005"
+    # One incident per department: an incident belongs to a single department
+    # (linking across two is rejected), so "sees every department" means
+    # reaching both of these, where a staff member would only reach their own.
+    here = await _link(
+        db_session,
+        (
+            await _make_request(
+                db_session, department=department, category=category, suffix="0005"
+            )
+        ).id,
+        (
+            await _make_request(
+                db_session, department=department, category=category, suffix="0006"
+            )
+        ).id,
+        administrator,
     )
-    r2 = await _make_request(
-        db_session, department=other_department, category=category, suffix="0006"
+    elsewhere = await _link(
+        db_session,
+        (
+            await _make_request(
+                db_session,
+                department=other_department,
+                category=category,
+                suffix="0009",
+            )
+        ).id,
+        (
+            await _make_request(
+                db_session,
+                department=other_department,
+                category=category,
+                suffix="0010",
+            )
+        ).id,
+        administrator,
     )
-    incident = await _link(db_session, r1.id, r2.id, administrator)
 
-    response = await admin_client.get(f"/incident/{incident.id}")
-    assert response.status_code == 200
-    assert response.json()["id"] == incident.id
+    for incident in (here, elsewhere):
+        response = await admin_client.get(f"/incident/{incident.id}")
+        assert response.status_code == 200
+        assert response.json()["id"] == incident.id
 
 
 # ---------------------------------------------------------------------------

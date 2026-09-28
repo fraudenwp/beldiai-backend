@@ -117,7 +117,11 @@ class Request(RequestBase, TableBase, table=True):
     street: Optional[str] = Field(default=None, max_length=150, nullable=True)
 
     # Triage output, written by the analysis pipeline rather than the citizen
-    priority_score: float = Field(default=50.0, ge=0.0, le=100.0, nullable=False)
+    # Indexed: the operator list can sort by it (RequestSortField), and an
+    # unindexed sort would read and sort the whole table every page.
+    priority_score: float = Field(
+        default=50.0, ge=0.0, le=100.0, nullable=False, index=True
+    )
     is_spam: bool = Field(default=False, nullable=False)
     is_suspicious: bool = Field(default=False, nullable=False)
 

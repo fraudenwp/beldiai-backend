@@ -9,6 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func, select
 
+from src.constants.incident_link_action import IncidentLinkAction
 from src.models.categories.sqlmodels.department import Department
 from src.models.categories.sqlmodels.incident import Incident
 from src.models.categories.sqlmodels.incident_link_history import IncidentLinkHistory
@@ -140,3 +141,62 @@ async def test_incident_requests_are_listed_through_the_request_filter(
     listed = {row["id"] for row in body["requests"]}
     assert listed == {first.id, second.id}
     assert unrelated.id not in listed
+
+
+@pytest.mark.asyncio
+async def test_requests_in_different_departments_cannot_be_linked(
+    admin_client: AsyncClient,
+    db_session: AsyncSession,
+    category: RequestCategory,
+    department: Department,
+):
+    """An incident belongs to one department -- that is what decides which
+    staff can see it -- so a cross-department group would hide one of its own
+    requests from the people handling it."""
+    other_department = Department(name="Park Bahçe Dairesi", is_active=True)
+    db_session.add(other_department)
+    await db_session.flush()
+
+    here = await _request(db_session, category, department, "TRK-DEPT-0001")
+    elsewhere = await _request(db_session, category, other_department, "TRK-DEPT-0002")
+
+    response = await admin_client.post(
+        f"/request/{here.id}/link", json={"other_request_id": elsewhere.id}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "department-mismatch"
+
+
+@pytest.mark.asyncio
+async def test_unlinking_the_second_to_last_request_closes_the_incident(
+    admin_client: AsyncClient,
+    db_session: AsyncSession,
+    category: RequestCategory,
+    department: Department,
+):
+    """A one-request "group" is not a group: the remaining request is detached
+    too and the incident is closed, instead of lingering in the list."""
+    first = await _request(db_session, category, department, "TRK-CLOSE-0001")
+    second = await _request(db_session, category, department, "TRK-CLOSE-0002")
+    link = await admin_client.post(
+        f"/request/{first.id}/link", json={"other_request_id": second.id}
+    )
+    incident_id = link.json()["id"]
+
+    response = await admin_client.post(f"/request/{first.id}/unlink")
+
+    assert response.status_code == 200
+    await db_session.refresh(first)
+    await db_session.refresh(second)
+    assert first.incident_id is None
+    assert second.incident_id is None
+    assert (await admin_client.get(f"/incident/{incident_id}")).status_code == 404
+    unlinked = (
+        await db_session.execute(
+            select(func.count())
+            .select_from(IncidentLinkHistory)
+            .where(IncidentLinkHistory.action == IncidentLinkAction.UNLINKED)
+        )
+    ).scalar()
+    assert unlinked == 2

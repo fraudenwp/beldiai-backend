@@ -70,7 +70,7 @@ _URGENCY_CONFIDENCE_THRESHOLD = 0.5
 
 # final_priority (2-5) * this = Request.priority_score. See the module
 # docstring for why a flat multiplier, not a min-max stretch to 0-100.
-_PRIORITY_SCALE = 20.0
+PRIORITY_SCALE = 20.0
 
 _urgency_classifier: Optional[TfidfClassifier] = None
 # The C select_c chose the one time it ran -- kept alongside the fitted
@@ -167,7 +167,7 @@ class PriorityResult:
 
     @property
     def priority_score(self) -> float:
-        return self.final_priority * _PRIORITY_SCALE
+        return self.final_priority * PRIORITY_SCALE
 
 
 def score_priority(text: str, base_priority: int) -> PriorityResult:

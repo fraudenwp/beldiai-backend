@@ -16,7 +16,6 @@ from src.models.categories.sqlmodels.sla_policy import (
     SlaPolicyUpdate,
 )
 from src.services.sla_policy_matching import match_policy
-from src.utils.identifier import uuid7_str
 
 
 class SlaPolicyCRUD:
@@ -29,13 +28,15 @@ class SlaPolicyCRUD:
     async def create_policy(
         data: SlaPolicyCreate, db: AsyncSession
     ) -> SlaPolicyResponse:
-        """Create a new SLA policy."""
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        row_id = uuid7_str()
+        """Create a new SLA policy.
+
+        id/created_at come from TableBase's own defaults and updated_at stays
+        null until the row is actually updated -- the same shape every other
+        table's rows have.
+        """
         stmt = (
             insert(SlaPolicy)
             .values(
-                id=row_id,
                 name=data.name,
                 description=data.description,
                 department_id=data.department_id,
@@ -43,8 +44,6 @@ class SlaPolicyCRUD:
                 target_hours=data.target_hours,
                 warning_threshold_percentage=data.warning_threshold_percentage,
                 is_active=data.is_active,
-                created_at=now,
-                updated_at=now,
             )
             .returning(SlaPolicy)
         )
