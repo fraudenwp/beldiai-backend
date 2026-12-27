@@ -1,7 +1,6 @@
 {
-  // Names, ports and layout mirror the Caresept stack, so the same muscle
-  // memory works in both: 6900 tasks, 6901 scheduler, 6902 scheduled tasks.
-  // Host ports are offset by 10 here so both stacks can run at the same time.
+  // Container ports: 6900 tasks, 6901 scheduler, 6902 scheduled tasks.
+  // Host ports are offset by 10 to stay clear of other local projects.
   "version": "0.2.0",
   "compounds": [
     {

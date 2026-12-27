@@ -93,8 +93,7 @@ class RoutingBroker(AsyncBroker):
     tasks, and delayed retries of tasks on either broker. Sending all of them
     through `broker_schedule` delivered retries of `broker` tasks to a
     consumer that has no such task registered: it logged "task ... is not
-    found" and dropped them, so RETRYABLE never retried anything. Mirrors the
-    RoutingBroker in the Caresept stack.
+    found" and dropped them, so RETRYABLE never retried anything.
 
     Only ever kicks; workers listen on `broker` and `broker_schedule` directly.
     """

@@ -93,9 +93,9 @@ services:
   worker:
     <<: *app-build
     ports:
-      # debugpy, same port-to-role mapping as the Caresept stack:
+      # debugpy:
       #   6900 -> broker consumer, 6902 -> broker_schedule consumer
-      # Host side is offset by 10 so both stacks can run at once.
+      # Host side is offset by 10 to stay clear of other local projects.
       - "6910:6900"
       - "6912:6902"
     environment:
