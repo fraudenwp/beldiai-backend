@@ -30,6 +30,22 @@ Interns:
 | **Recep Koca** | [@rcpkca34](https://github.com/rcpkca34) |
 | **İbrahim Yılmaz** | [@ibrahimyilmaz24](https://github.com/ibrahimyilmaz24) |
 
+## What it does
+
+- **Requests.** Citizens file complaints, requests and suggestions, attach photos
+  or videos, and follow them with a tracking code.
+- **Classification.** A new request first goes through a spam check, then a
+  TF-IDF classifier. If that one is not sure, a language model is asked (Anthropic
+  API), and if the category is still unclear an operator decides. Every attempt is saved.
+- **Priority.** Scored from the category's usual priority and the urgency of the text.
+- **Incidents.** Operators can link requests about the same problem.
+- **SLA.** Deadlines per policy, a daily check for violations, and reports.
+- **Petitions.** A request can be turned into a formal petition that staff can edit.
+- **Notifications** by e-mail when a request is created, assigned or changes status.
+
+Without an `ANTHROPIC_API_KEY`, requests the TF-IDF classifier cannot place go
+straight to an operator.
+
 ## Project Structure
 
 ```
@@ -51,8 +67,11 @@ beldiai-backend/
 │   ├── routers/          # router.py aggregates every controller
 │   ├── tasks/            # Taskiq brokers, scheduler and background tasks
 │   ├── constants/        # Enums and shared configuration (env.py)
-│   ├── services/         # External integrations (iyzico etc.) — empty for now
-│   └── utils/            # Helpers (uuid7 key generation)
+│   ├── services/         # Classification, priority, incidents, SLA, e-mail
+│   └── utils/            # Helpers (uuid7 keys, passwords, tokens, tracking codes)
+├── data/                 # Categories, departments and labelled example requests
+├── scripts/              # First administrator, seeding, classifier evaluation
+├── tests/                # pytest suite
 ├── Dockerfile
 ├── docker-compose.yml     # Prod: connects to external DB via DATABASE_URL
 ├── docker-compose.dev.yml # Dev: Postgres container + hot reload
@@ -82,7 +101,7 @@ docker compose -f docker-compose.dev.yml down -v
 ```
 
 Services: **web** (API), **worker** (background tasks), **scheduler** (cron),
-**db** (Postgres), **redis** (task broker).
+**db** (Postgres), **redis** (task broker), **mailpit** (catches outgoing mail).
 
 - API: http://localhost:8000
 - Swagger UI: http://localhost:8000/docs
@@ -93,9 +112,25 @@ Services: **web** (API), **worker** (background tasks), **scheduler** (cron),
 
 Host ports are offset (5433 for Postgres, 6380 for Redis, 5679/6910-6912 for debugpy) so this stack can run alongside other local projects.
 
+### First run
+
+Attach a debugger first (see [Debugging](#debugging-debugpy)), or the API will
+not answer. Then create the tables, seed the categories and departments, and
+add the first administrator:
+
+```bash
+docker compose -f docker-compose.dev.yml exec web alembic upgrade head
+docker compose -f docker-compose.dev.yml exec web python -m scripts.seed_categories_and_departments
+docker compose -f docker-compose.dev.yml exec web python -m scripts.create_administrator \
+  --email admin@example.com --first-name Ada --last-name Yilmaz
+```
+
+The last command asks for a password. Outgoing mail is caught by Mailpit in
+development (http://localhost:8025), so nothing is really sent.
+
 ## Layers
 
-A request flows straight down; there is no service layer in between:
+Plain reads and writes flow straight down:
 
 ```
 routers/router.py  →  controllers/<entity>.py  →  crud/<entity>.py  →  models/
@@ -108,8 +143,9 @@ routers/router.py  →  controllers/<entity>.py  →  crud/<entity>.py  →  mod
 - **crud/** holds one class per table (`UserCRUD`) of async `@staticmethod`s.
   `db` is always the last argument. Reads return response models, never ORM
   rows, and an empty result is `None`/`[]` rather than a 404.
-- **services/** is reserved for external integrations (payment providers such
-  as iyzico, mail, SMS). It is intentionally empty for now.
+- **services/** holds the logic that is more than database access:
+  classification, priority scoring, linking incidents, SLA calculation and
+  sending e-mail. Controllers, crud and tasks call into it where they need it.
 - **models/categories/sqlmodels/** defines the `table=True` models together
   with their `Base`/`Create`/`Update` schemas;
   **models/categories/basemodels/for_sqlmodels/** holds one plain-Pydantic
@@ -165,9 +201,9 @@ Both also run under debugpy, on their own ports:
 
 **Debug All** is a compound that starts every configuration at once.
 
-Names and container ports match the Caresept stack (6900 tasks, 6901 scheduler,
-6902 scheduled tasks) so the same habits carry over; only the host side is
-offset by 10 so both stacks can run at once.
+Inside the containers the ports are 6900 (tasks), 6901 (scheduler) and 6902
+(scheduled tasks). The host side is offset by 10 so another local project can
+use the same numbers.
 
 Like web, all of them `--wait-for-client`: **nothing is consumed until a
 debugger attaches.** Use the **Debug All** compound — attaching to only some of
@@ -200,11 +236,12 @@ docker compose -f docker-compose.dev.yml run --rm --no-deps scheduler \
   taskiq scheduler src.tasks.taskiq_setup:scheduler --update-interval 5
 ```
 
-Trigger a task by hand without waiting for a cron:
+Trigger a task by hand without waiting for a cron. Both need an administrator's
+access token:
 
 ```bash
-curl -X POST localhost:8000/request/notify/<request_id>   # broker
-curl -X POST localhost:8000/request/open_summary/          # broker_schedule
+curl -X POST -H "Authorization: Bearer <token>" localhost:8000/request/notify/<request_id>   # broker
+curl -X POST -H "Authorization: Bearer <token>" localhost:8000/request/open_summary/         # broker_schedule
 ```
 
 Notes:
@@ -217,11 +254,14 @@ Notes:
 
 ## Production
 
-Copy `.env.example` to `.env` and set the external database URL:
+Copy `.env.example` to `.env`, then set the external database URL, a long random
+`JWT_SECRET_KEY` and the SMTP settings:
 
 ```bash
 cp .env.example .env
-# In .env: DATABASE_URL=postgresql+psycopg://user:password@db-host:5432/dbname
+# In .env: ENV=production
+#          DATABASE_URL=postgresql+psycopg://user:password@db-host:5432/dbname
+#          JWT_SECRET_KEY=<long random value>
 docker compose up -d --build
 ```
 
@@ -426,6 +466,18 @@ docker compose -f docker-compose.dev.yml logs -f worker
 # Follow scheduler output
 docker compose -f docker-compose.dev.yml logs -f scheduler
 ```
+
+## Tests
+
+The tests use their own database, `beldi_test`. Create it once, then run them:
+
+```bash
+docker compose -f docker-compose.dev.yml exec db createdb -U beldi beldi_test
+docker compose -f docker-compose.dev.yml exec web pytest
+```
+
+Each test runs in a transaction that is rolled back at the end. Set
+`TEST_DATABASE_URL` to use another database.
 
 ## Linting and Formatting
 
